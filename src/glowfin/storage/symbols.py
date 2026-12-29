@@ -6,9 +6,10 @@ its in-memory form, used to:
 
 * find definitions by name (the exact-symbol retrieval channel);
 * resolve a call site to the definition it calls: in the same file first, then through the
-  file's imports (Python modules, relative JS/TS paths, Go packages, Java classes), then a name
-  defined exactly once in the repository. Ambiguous names (``get``, ``run``, ``parse``) are left
-  unresolved rather than linked to every function that happens to share the name, and so are
+  file's imports (Python modules, relative JS/TS paths, Go packages, Java classes, Lua
+  ``require`` paths), then a name defined exactly once in the repository. Ambiguous names
+  (``get``, ``run``, ``parse``) are left unresolved rather than linked to every function that
+  happens to share the name, and so are
   calls on literals and standard-type methods (``value.length()``, ``entry.getKey()``) unless the
   object is named after the class that defines them;
 * list a chunk's callees and callers (graph expansion at query time);
@@ -675,6 +676,11 @@ class SymbolTable:
             if module.startswith("package:"):
                 return not self.module_files(module, from_file)
             return False
+        if family == "lua":
+            # Lua has no package registry: a require is this repository's only when its file
+            # is here, so a call through an outside require never falls back to a lone
+            # definition elsewhere.
+            return not self.module_files(module, from_file)
         if module.startswith(".") or family not in {"go", "python", "jvm", "js"}:
             return False
         if family == "go":
@@ -780,7 +786,15 @@ class SymbolTable:
                     return list(self._dirs[dirs[0]])
             return []
         dotted = module.replace(".", "/")
-        endings = (f"{dotted}.py", f"{dotted}/__init__.py", f"{dotted}.java", f"{dotted}.kt")
+        # A Lua module often lives under a `lua/` folder; the segment match finds it there too.
+        endings = (
+            f"{dotted}.py",
+            f"{dotted}/__init__.py",
+            f"{dotted}.java",
+            f"{dotted}.kt",
+            f"{dotted}.lua",
+            f"{dotted}/init.lua",
+        )
         return [f for f in self.files if f.endswith(endings) and _segment_match(f, dotted)]
 
     # --- file graph -----------------------------------------------------------------------------
@@ -862,6 +876,7 @@ _LANGUAGE_FAMILIES = {
     ".m": "objc",
     ".sql": "sql",
     ".dart": "dart",
+    ".lua": "lua",
 }
 
 

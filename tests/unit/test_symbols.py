@@ -78,6 +78,38 @@ def test_calls_never_resolve_into_another_language(tmp_path: Path) -> None:
     assert ("web/view.ts", "pkg/service.py") not in table.file_edges()
 
 
+def test_lua_calls_resolve_through_require(tmp_path: Path) -> None:
+    files = {
+        "app/util.lua": "local M = {}\nfunction M.helper()\n  return 1\nend\nreturn M\n",
+        "app/other.lua": "local M = {}\nfunction M.helper()\n  return 2\nend\nreturn M\n",
+        "lua/app/deep.lua": "local M = {}\nfunction M.helper()\n  return 3\nend\nreturn M\n",
+        "main.lua": (
+            'local util = require("app.util")\n'
+            'local other = require("app.other")\n'
+            "\n"
+            "function run()\n"
+            "  return util.helper() + other.helper()\n"
+            "end\n"
+        ),
+    }
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    facts = []
+    for path, source in files.items():
+        parsed = parser.parse_file(path, source, "lua")
+        facts.append(file_symbols(parsed, chunker.chunk_file(parsed)))
+    store.replace_files(facts)
+    table = store.load()
+
+    # `helper` is defined in three files; the require is what says which one a call means.
+    calls = {r.qualifier: r for r in table.refs if r.file == "main.lua" and r.name == "helper"}
+    assert table.resolve(calls["util"]).file == "app/util.lua"  # type: ignore[union-attr]
+    assert table.resolve(calls["other"]).file == "app/other.lua"  # type: ignore[union-attr]
+    # Neovim-style layout: the module also lives under `lua/`.
+    assert table.imported_files("app.deep", "", "main.lua") == {"lua/app/deep.lua"}
+    assert table.imported_files("socket", "", "main.lua") is None
+
+
 def test_objective_c_calls_only_resolve_to_objective_c_definitions() -> None:
     table = SymbolTable(
         [

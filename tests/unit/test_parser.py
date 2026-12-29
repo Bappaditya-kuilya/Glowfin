@@ -444,6 +444,30 @@ def test_lua_function_values_that_name_nothing_are_left_out(
     assert parser.parse_file("a.lua", source, "lua").definitions == []
 
 
+def test_lua_require_binds_the_local_name(parser: TreeSitterParser) -> None:
+    source = """\
+local util = require("app.util")
+local short = require "app.short"
+local other = require('app.other')
+local a, b = require("app.util"), 1
+require("bare")
+local name = "app.util"
+local dynamic = require(name)
+function setup()
+  local inner = require("app.inner")
+end
+"""
+    parsed = parser.parse_file("a.lua", source, "lua")
+    assert [(i.name, i.module) for i in parsed.imports] == [
+        ("util", "app.util"),
+        ("short", "app.short"),
+        ("other", "app.other"),
+        ("inner", "app.inner"),
+    ]
+    # A recorded require is an import, not a call; the other forms stay calls.
+    assert {r.line for r in parsed.references if r.name == "require"} == {4, 5, 7}
+
+
 def test_dart_object_creation_and_cascades(parser: TreeSitterParser) -> None:
     source = """void build() {
   const Text('x');

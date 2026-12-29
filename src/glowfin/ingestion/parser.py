@@ -481,6 +481,10 @@ class _Extractor:
                     i += 1
                 found.append(definition)
                 continue
+            if self._lua_require(child):
+                # `local util = require("app.util")` binds an import, not a call to chase.
+                i += 1
+                continue
             if child.type in self.call_types:
                 self._reference(child)
             elif self._is_import(child):
@@ -561,21 +565,15 @@ class _Extractor:
         method = target is not None and target.type == "method_index_expression"
         return self._lua_named(node, node, target, "method" if method else "function", parent)
 
-    def _lua_function_value(
-        self, node: Node, parent: Definition | None
-    ) -> tuple[Definition, Node] | None:
-        """``M.setup = function() ... end``, also ``local f = function() ... end``: a function
-        bound to one name. One of several (``a, b = f, g``) names nothing."""
-        if node.type == "assignment_statement":  # `M.setup = function() ... end`
-            assignment: Node | None = node
-        elif node.type == "variable_declaration":  # `local f = function() ... end`
+    def _lua_binding(self, node: Node) -> tuple[list[Node], list[Node]]:
+        """The names and values of a Lua assignment: ``a, b = f, g`` gives two of each."""
+        assignment: Node | None = node
+        if node.type == "variable_declaration":  # `local a = ...`
             assignment = next(
                 (c for c in node.named_children if c.type == "assignment_statement"), None
             )
-        else:
-            return None
-        if assignment is None:
-            return None
+        if assignment is None or assignment.type != "assignment_statement":
+            return [], []
         targets = [
             name
             for child in assignment.named_children
@@ -588,9 +586,44 @@ class _Extractor:
             if child.type == "expression_list"
             for value in child.children_by_field_name("value")
         ]
+        return targets, values
+
+    def _lua_function_value(
+        self, node: Node, parent: Definition | None
+    ) -> tuple[Definition, Node] | None:
+        """``M.setup = function() ... end``, also ``local f = function() ... end``: a function
+        bound to one name. One of several (``a, b = f, g``) names nothing."""
+        targets, values = self._lua_binding(node)
         if len(targets) != 1 or len(values) != 1 or values[0].type != "function_definition":
             return None
         return self._lua_named(node, values[0], targets[0], "function", parent)
+
+    def _lua_require(self, node: Node) -> bool:
+        """``local util = require("app.util")``: record ``util`` as imported from ``app.util``.
+
+        One local name bound to one ``require`` of a plain string. ``a, b = require(...), ...``
+        and ``require(name)`` name nothing the symbol table can place, so they stay ordinary
+        calls, as does a ``require`` whose value is used through something else."""
+        if self.grammar != "lua" or node.type != "variable_declaration":
+            return False
+        targets, values = self._lua_binding(node)
+        if len(targets) != 1 or len(values) != 1 or targets[0].type != "identifier":
+            return False
+        call = values[0]
+        name = call.child_by_field_name("name") if call.type == "function_call" else None
+        arguments = call.child_by_field_name("arguments") if call.type == "function_call" else None
+        if name is None or arguments is None or self._text(name) != "require":
+            return False
+        if len(arguments.named_children) != 1 or arguments.named_children[0].type != "string":
+            return False
+        string = arguments.named_children[0]
+        module = self._text(string.child_by_field_name("content")) or self._text(string).strip(
+            "\"'`"
+        )
+        if not module:
+            return False
+        self.imports.append(Import(self._text(targets[0]), module))
+        return True
 
     def _lua_named(
         self,
