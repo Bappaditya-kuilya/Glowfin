@@ -55,6 +55,18 @@ def _ref(table: SymbolTable, file: str, name: str) -> object:
     return next(r for r in table.refs if r.file == file and r.name == name)
 
 
+def test_lua_and_rake_calls_stay_in_their_language() -> None:
+    defs = [
+        DefRow("tool.py", "publish", "", "function", 1, 2, "p"),
+        DefRow("tasks.rb", "release", "", "function", 1, 2, "r"),
+    ]
+    lua = RefRow("init.lua", "l", "publish", "", 1)
+    rake = RefRow("build.rake", "k", "release", "", 1)
+    table = SymbolTable(defs, [lua, rake], [])
+    assert table.resolve(lua) is None
+    assert table.resolve(rake) == defs[1]
+
+
 def test_calls_resolve_through_imports_and_the_same_file(tmp_path: Path) -> None:
     table = _table(tmp_path)
     assert table.resolve(_ref(table, "pkg/service.py", "Store")).file == "pkg/store.py"  # type: ignore[arg-type,union-attr]
@@ -83,12 +95,16 @@ def test_lua_calls_resolve_through_require(tmp_path: Path) -> None:
         "app/util.lua": "local M = {}\nfunction M.helper()\n  return 1\nend\nreturn M\n",
         "app/other.lua": "local M = {}\nfunction M.helper()\n  return 2\nend\nreturn M\n",
         "lua/app/deep.lua": "local M = {}\nfunction M.helper()\n  return 3\nend\nreturn M\n",
+        "spec/upgrade_helpers.lua": (
+            "local M = {}\nfunction M.helper()\n  return 4\nend\nreturn M\n"
+        ),
         "main.lua": (
             'local util = require("app.util")\n'
             'local other = require("app.other")\n'
+            'local helpers = require "spec/upgrade_helpers"\n'
             "\n"
             "function run()\n"
-            "  return util.helper() + other.helper()\n"
+            "  return util.helper() + other.helper() + helpers.helper()\n"
             "end\n"
         ),
     }
@@ -101,10 +117,12 @@ def test_lua_calls_resolve_through_require(tmp_path: Path) -> None:
     store.replace_files(facts)
     table = store.load()
 
-    # `helper` is defined in three files; the require is what says which one a call means.
+    # `helper` is defined in four files; the require is what says which one a call means.
     calls = {r.qualifier: r for r in table.refs if r.file == "main.lua" and r.name == "helper"}
     assert table.resolve(calls["util"]).file == "app/util.lua"  # type: ignore[union-attr]
     assert table.resolve(calls["other"]).file == "app/other.lua"  # type: ignore[union-attr]
+    # A module named by path (`require "spec/upgrade_helpers"`) resolves to its file too.
+    assert table.resolve(calls["helpers"]).file == "spec/upgrade_helpers.lua"  # type: ignore[union-attr]
     # Neovim-style layout: the module also lives under `lua/`.
     assert table.imported_files("app.deep", "", "main.lua") == {"lua/app/deep.lua"}
     assert table.imported_files("socket", "", "main.lua") is None
@@ -841,3 +859,50 @@ def test_dart_parts_are_visible_to_library_and_importers(tmp_path: Path) -> None
         assert _resolved(table, RefRow(caller, None, "State", "", 1)) == "lib/state.dart:State"
     assert table.resolve(RefRow("lib/todo.dart", None, "emit", "", 1)) is None
     assert table.imported_files("lib/state.dart", "", "main.dart") == {"lib/state.dart"}
+
+
+def test_solidity_calls_link_only_to_a_known_contract() -> None:
+    files = {
+        "src/Base.sol": """\
+contract Root { function _init() internal {} }
+contract Base is Root {
+    modifier only() { _; }
+    function hook() internal virtual { _init(); }
+}
+""",
+        "src/Token.sol": """\
+interface IToken { function transfer(address to) external; }
+contract Token is IToken { function transfer(address to) public {} }
+""",
+        "src/Vault.sol": """\
+contract Vault is Base {
+    IToken token;
+    function known() external only { token.transfer(a); hook(); _init(); }
+    function unknown(address a) external { a.transfer(1); item.transfer(a); find().transfer(a); }
+    function outside() external { transfer(a); }
+    function hook() internal override { super.hook(); }
+    function own() external { this.known(); new Token(); }
+}
+""",
+        "src/Diamond.sol": """\
+contract Top { function f() public virtual {} function g() public virtual {} }
+contract Left is Top { function f() public virtual override { super.f(); } }
+contract Right is Top { function g() public virtual override {} }
+contract Bottom is Left, Right {
+    function f() public override { super.f(); }
+    function g() public override { ok || super.g(); !super.f(); ok ? 1 : Top.f(); }
+}
+""",
+    }
+    parser = TreeSitterParser()
+    facts = [file_symbols(parser.parse_file(f, s, "solidity"), []) for f, s in files.items()]
+    table = SymbolTable([d for f in facts for d in f.defs], [r for f in facts for r in f.refs], [])
+    calls = {d.qualified_name: [c.qualified_name for _, c in table.calls_in(d)] for d in table.defs}
+    assert calls["Vault.known"] == ["Base.only", "IToken.transfer", "Vault.hook", "Root._init"]
+    assert calls["Vault.unknown"] == []
+    assert calls["Vault.outside"] == []  # not a member of Vault or the contracts above it
+    assert calls["Vault.hook"] == ["Base.hook"]
+    assert calls["Vault.own"] == ["Vault.known", "Token"]
+    assert calls["Left.f"] == ["Top.f"]
+    assert calls["Bottom.f"] == ["Left.f"]  # the parent both bases share comes last
+    assert calls["Bottom.g"] == ["Right.g", "Left.f", "Top.f"]
