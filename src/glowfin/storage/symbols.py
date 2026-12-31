@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS opens (
     file TEXT NOT NULL, module TEXT NOT NULL, start INTEGER NOT NULL, end_line INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_opens_file ON opens(file);
+CREATE TABLE IF NOT EXISTS packages (file TEXT NOT NULL, name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_packages_file ON packages(file);
 """
 
 _SELF_NAMES = frozenset({"self", "this", "cls", "super", "static", "Self"})
@@ -104,6 +106,76 @@ _DART_BUILTIN_MEMBERS = frozenset(
         "completeError", "toList", "toSet", "setState",
     }
 )  # fmt: skip
+_SCALA_BUILTIN_MEMBERS = frozenset(
+    {
+        "getOrElse", "orNull", "isDefined", "nonEmpty", "foreach", "foldLeft", "foldRight",
+        "fold", "reduceLeft", "reduceRight", "reduceOption", "scanLeft", "mkString", "headOption",
+        "lastOption", "tail", "init", "take", "drop", "takeWhile", "dropWhile", "takeRight",
+        "dropRight", "exists", "forall", "contains", "collectFirst", "filterNot", "withFilter",
+        "partition", "groupBy", "groupMap", "sortBy", "sortWith", "distinct", "distinctBy",
+        "zipWithIndex", "unzip", "flatten", "grouped", "sliding", "span", "splitAt", "indexWhere",
+        "maxBy", "minBy", "product", "updated", "removed", "prepended", "appended", "toMap",
+        "toSet", "toSeq", "toVector", "toIndexedSeq", "toBuffer", "toInt", "toLong", "toDouble",
+        "toOption", "toRight", "toLeft", "toEither", "stripMargin", "stripPrefix", "stripSuffix",
+        "recover", "recoverWith", "transform", "onComplete", "andThen", "compose", "isInstanceOf",
+        "asInstanceOf", "copy", "apply", "unapply", "addOne", "addAll", "result", "getOrElseUpdate",
+        "view", "force", "tapEach", "iterator", "until", "mapValues", "keySet", "isSuccess",
+        "isFailure", "isLeft", "isRight",
+    }
+)  # fmt: skip
+# What every Scala file has without an import, from `scala`, `Predef` and `java.lang`. A bare
+# `Left(x)` is the standard library's, unless the project's own one is in scope.
+_SCALA_PREDEF = frozenset(
+    {
+        # scala and Predef: types and their companion objects
+        "Any", "AnyRef", "AnyVal", "Array", "BigDecimal", "BigInt", "Boolean", "Byte", "Char",
+        "Console", "Double", "Either", "Equiv", "Float", "Fractional", "Function", "IndexedSeq",
+        "Int", "Integral", "Iterable", "Iterator", "LazyList", "Left", "List", "Long", "Map",
+        "MatchError", "Nil", "None", "Nothing", "NotImplementedError", "Null", "Numeric", "Option",
+        "Ordered", "Ordering", "PartialFunction", "Product", "Range", "Right", "Seq", "Set",
+        "Short", "Some", "Stream", "StringBuilder", "StringContext", "Symbol", "Tuple", "Tuple1",
+        "Tuple2", "Tuple3", "Tuple4", "Tuple5", "Unit", "Vector",
+        # Predef: functions
+        "assert", "assume", "classOf", "identity", "implicitly", "locally", "print", "printf",
+        "println", "require", "summon", "valueOf",
+        # java.lang
+        "ArithmeticException", "ArrayIndexOutOfBoundsException", "AssertionError", "AutoCloseable",
+        "CharSequence", "Character", "Class", "ClassCastException", "ClassLoader",
+        "ClassNotFoundException", "CloneNotSupportedException", "Cloneable", "Comparable", "Enum",
+        "Error", "Exception", "IllegalArgumentException", "IllegalStateException",
+        "IndexOutOfBoundsException", "Integer", "InterruptedException", "Math",
+        "NoSuchElementException", "NullPointerException", "Number", "NumberFormatException",
+        "Object", "OutOfMemoryError",
+        "Process", "ProcessBuilder", "Record", "Runnable", "Runtime", "RuntimeException",
+        "SecurityException", "StackOverflowError", "String", "StringBuffer", "System", "Thread",
+        "ThreadLocal", "Throwable", "UnsupportedOperationException", "Void",
+    }
+)  # fmt: skip
+# Perl's own functions: a bare `shift`/`join` call is Perl's, even when the project
+# defines a sub of the same name in some package.
+_PERL_BUILTINS = frozenset(
+    {
+        "abs", "accept", "alarm", "atan2", "bind", "binmode", "bless", "caller", "chdir",
+        "chmod", "chomp", "chop", "chown", "chr", "chroot", "close", "closedir", "connect",
+        "cos", "crypt", "dbmclose", "dbmopen", "defined", "delete", "die", "dump", "each",
+        "eof", "eval", "exec", "exists", "exit", "exp", "fcntl", "fileno", "flock", "fork",
+        "format", "formline", "getc", "getlogin", "getpeername", "getpgrp", "getppid",
+        "getpriority", "getsockname", "getsockopt", "glob", "gmtime", "grep", "hex", "index", "int",
+        "join", "keys", "kill", "lc", "lcfirst", "length", "link", "listen", "localtime", "lock",
+        "log", "lstat", "map", "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "oct",
+        "open", "opendir", "ord", "pack", "pop", "pos", "print", "printf", "prototype",
+        "push", "quotemeta", "rand", "read", "readdir", "readline", "readlink", "recv",
+        "ref", "rename", "require", "reset", "reverse", "rewinddir", "rindex", "rmdir",
+        "say", "scalar", "seek", "seekdir", "select", "semctl", "semget", "semop", "send",
+        "setpgrp", "setpriority", "setsockname", "setsockopt", "shift", "shmctl", "shmget",
+        "shmread", "shmwrite", "shutdown", "sin", "sleep", "socket", "socketpair", "sort",
+        "splice", "split", "sprintf", "sqrt", "srand", "stat", "study", "substr", "symlink",
+        "syscall", "sysopen", "sysread", "sysseek", "system", "syswrite", "tell", "telldir",
+        "tie", "tied", "time", "times", "truncate", "uc", "ucfirst", "umask", "undef",
+        "unlink", "unpack", "unshift", "untie", "utime", "values", "vec", "wait", "waitpid",
+        "wantarray", "warn", "write",
+    }
+)  # fmt: skip
 _OBJC_BUILTIN_MEMBERS = frozenset(
     {
         "alloc", "init", "new", "copy", "mutableCopy", "description", "isEqual:", "count",
@@ -144,6 +216,7 @@ _RECEIVER_FAMILIES = frozenset({"go", "python", "js", "rust"})
 # package's, and whose imports the parser records. Elsewhere (C, Rust, Java's inherited methods,
 # Ruby, PHP) a name defined once in the repository is still followed.
 _IMPORT_FAMILIES = frozenset({"go", "python", "js"})
+_SCALA_EXTENSIONS = (".scala", ".sc")
 _JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts")
 # Callers scanned per name; a name referenced more often than this is too generic to follow.
 _MAX_CALLER_REFS = 300
@@ -184,6 +257,7 @@ class FileSymbols:
     refs: list[RefRow] = field(default_factory=list)
     imports: list[tuple[str, str, str]] = field(default_factory=list)  # (name, module, original)
     opens: list[tuple[str, int, int]] = field(default_factory=list)  # OCaml: (module, start, end)
+    packages: list[str] = field(default_factory=list)  # Scala
 
 
 def normalise(name: str) -> str:
@@ -211,13 +285,13 @@ class SymbolStore:
 
     def reset(self) -> None:
         with self._connect() as conn:
-            for table in ("defs", "refs", "imports", "opens"):
+            for table in ("defs", "refs", "imports", "opens", "packages"):
                 conn.execute(f"DELETE FROM {table}")  # noqa: S608
 
     def delete_files(self, paths: Iterable[str]) -> None:
         rows = [(p,) for p in paths]
         with self._connect() as conn:
-            for table in ("defs", "refs", "imports", "opens"):
+            for table in ("defs", "refs", "imports", "opens", "packages"):
                 conn.executemany(f"DELETE FROM {table} WHERE file = ?", rows)  # noqa: S608
 
     def replace_files(self, files: list[FileSymbols]) -> None:
@@ -244,6 +318,10 @@ class SymbolStore:
                 "INSERT INTO opens VALUES (?, ?, ?, ?)",
                 [(f.path, *opened) for f in files for opened in f.opens],
             )
+            conn.executemany(
+                "INSERT INTO packages VALUES (?, ?)",
+                [(f.path, package) for f in files for package in f.packages],
+            )
 
     def load(self) -> SymbolTable:
         with self._connect() as conn:
@@ -251,7 +329,8 @@ class SymbolStore:
             refs = [RefRow(*row) for row in conn.execute("SELECT * FROM refs")]
             imports = list(conn.execute("SELECT file, name, module, original FROM imports"))
             opens = list(conn.execute("SELECT * FROM opens"))
-        return SymbolTable(defs, refs, imports, opens)
+            packages = list(conn.execute("SELECT file, name FROM packages"))
+        return SymbolTable(defs, refs, imports, opens, packages)
 
 
 class SymbolTable:
@@ -263,6 +342,7 @@ class SymbolTable:
         refs: list[RefRow],
         imports: Iterable[tuple[str, str, str, str]],
         opens: Iterable[tuple[str, str, int, int]] = (),
+        packages: Iterable[tuple[str, str]] = (),
     ) -> None:
         self.defs = defs
         self.refs = refs
@@ -301,6 +381,11 @@ class SymbolTable:
         self._opens: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
         for file, module, start, end in opens:
             self._opens[file].append((module, start, end))
+        self._packages_of: dict[str, list[str]] = defaultdict(list)
+        self._files_in_package: dict[str, set[str]] = defaultdict(set)
+        for file, package in packages:
+            self._packages_of[file].append(package)
+            self._files_in_package[package].add(file)
         self.files = {d.file for d in defs} | {r.file for r in refs} | set(self.imports)
         self._dirs: dict[str, list[str]] = defaultdict(list)
         for f in self.files:
@@ -317,6 +402,14 @@ class SymbolTable:
         self._file_edges: Counter[tuple[str, str]] | None = None
         self._refs_by_file: dict[str, list[RefRow]] | None = None
         self._type_names = {d.name for d in defs if d.kind in _TYPE_KINDS}
+        # Modules the repository itself defines (`module HTTP`), by qualified name.
+        self._repo_modules = {d.qualified_name for d in defs if d.kind == "module"}
+        # Package main modules: `module HTTP` defined in `HTTP.jl`, with that file's folder.
+        self._main_modules = [
+            (d.qualified_name, posixpath.dirname(d.file))
+            for d in defs
+            if d.kind == "module" and posixpath.splitext(posixpath.basename(d.file))[0] == d.name
+        ]
         self._go_reach: dict[tuple[str, str], bool] = {}
         # OCaml functions by folder, modules and name; and, for `Lib.Foo.run`, by the name of the
         # folder (after a None, which no folder is called).
@@ -337,8 +430,20 @@ class SymbolTable:
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
             scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
-            return scoped or found
-        return found
+            results = scoped or found
+        else:
+            results = found
+        if results or "::" not in identifier:
+            return results
+        # A `::` name that did not match as written (a Perl package or `std::sort`):
+        # scope it by `::` and put the exact full name first.
+        dotted = identifier.replace("::", ".")
+        container, _, name = dotted.rpartition(".")
+        found = self.by_norm.get(normalise(name), [])
+        wanted = normalise(container.rsplit(".", 1)[-1])
+        scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
+        exact = normalise(dotted)
+        return sorted(scoped, key=lambda d: normalise(d.qualified_name) != exact)
 
     def defs_in(self, file: str) -> list[DefRow]:
         """Every definition in ``file``, in source order."""
@@ -467,9 +572,21 @@ class SymbolTable:
             candidates = prefer_dart_classes(candidates)
         if family == "objc" and ref.qualifier:
             candidates = [d for d in candidates if _language_family(d.file) != "c"]
+        if ref.file.endswith(_SCALA_EXTENSIONS):
+            candidates = [d for d in candidates if self._scala_visible(ref, d)]
         candidates = first_overloads(candidates)
+        if family == "perl":
+            # A package or class definition is never what a call reaches:
+            # `$app->plugin` is the sub, even when a package shares its short name.
+            candidates = [d for d in candidates if d.kind not in {"module", "class"}]
         if not candidates:
             return None
+        if family == "julia" and ref.name[:1].isupper():
+            # `Foo(x)` constructs the type, even when `Foo(x) = ...` defines an outer
+            # constructor function of the same name in the same file.
+            types = [d for d in candidates if d.kind in _TYPE_KINDS]
+            if types:
+                candidates = types
         root = ref.qualifier.split(".", 1)[0].split("(", 1)[0] if ref.qualifier else ""
         own = self._own_method(ref, candidates, family)
         if own is not None:
@@ -477,7 +594,72 @@ class SymbolTable:
         if ref.qualifier in _SELF_NAMES:  # `self.run()`; not `self.items.append()`
             same = [d for d in candidates if d.file == ref.file]
             return same[0] if len(same) == 1 else None
+        if family == "perl":
+            if not ref.qualifier and ref.name in _PERL_BUILTINS:
+                return None  # a bare `shift`/`join` is Perl's own, not a sub of that name
+            if (
+                ref.qualifier
+                and ref.qualifier[:1].isupper()
+                # Only a plain package name decides by package; a chained call
+                # (`Zoo::Dog->new->greet`) falls through to the usual linking.
+                and re.fullmatch(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", ref.qualifier)
+            ):
+                # Compare the whole name: `Mojo::IOLoop::Server->new` is not
+                # `Mojo::Server`'s `new`, and `File::Basename->basename` never
+                # reaches this project's own `basename`.
+                matched = [d for d in candidates if d.parent == ref.qualifier]
+                return matched[0] if len(matched) == 1 else None
+        if family == "julia":
+            if ref.qualifier and ref.qualifier[:1].isupper():
+                # `Base.length(x)` reaches only a `Base`-qualified definition, and
+                # `JSON.parse(x)` never reaches this repository's own `parse`.
+                wanted = ref.qualifier.rsplit(".", 1)[-1]
+                matched = [
+                    d for d in candidates if d.parent and d.parent.rsplit(".", 1)[-1] == wanted
+                ]
+                if matched:
+                    return matched[0] if len(matched) == 1 else None
+                if ref.qualifier in self._repo_modules or wanted in {
+                    name.rsplit(".", 1)[-1] for name in self._repo_modules
+                }:
+                    # The qualifier is this repository's own module, but the files it
+                    # includes do not name it: accept its unqualified definitions.
+                    plain = [d for d in candidates if not d.parent]
+                    return plain[0] if len(plain) == 1 else None
+                return None
+            if not ref.qualifier:
+                # A bare call reaches definitions without a module, those in a module
+                # the calling file itself defines, or — when it defines none — those
+                # in its package's main module (`module HTTP` in `HTTP.jl`, whose
+                # folder holds the calling file). Plain `length(x)` is not
+                # `Base.length(f::Foo)`, and the `copy` in `Base.copy` is not itself:
+                # only real `module` blocks count as the surrounding module.
+                own_modules = {
+                    d.qualified_name for d in self.by_file.get(ref.file, ()) if d.kind == "module"
+                }
+                if own_modules:
+                    allowed = own_modules
+                else:
+                    folder = posixpath.dirname(ref.file)
+                    allowed = {
+                        name
+                        for name, main_dir in self._main_modules
+                        if not main_dir or folder == main_dir or folder.startswith(main_dir + "/")
+                    }
+                candidates = [d for d in candidates if not d.parent or d.parent in allowed]
+                if not candidates:
+                    return None
         imported = self.imports.get(ref.file, {})
+        if family == "zig":
+            names = [*ref.qualifier.split("."), ref.name] if ref.qualifier else [ref.name]
+            if names[0] in imported:
+                files, target = self._zig_target(names, ref.file)
+                if files is None or files:  # outside code, or a file of this repository
+                    return target
+            elif ref.qualifier:  # a type of this file: `List.init()`
+                here = [d for d in candidates if d.file == ref.file and d.parent == ref.qualifier]
+                if len(here) == 1:
+                    return here[0]
         if ref.qualifier:
             if root in imported:
                 files = self.imported_files(*imported[root], ref.file)
@@ -486,6 +668,13 @@ class SymbolTable:
                 found = [d for d in candidates if d.file in files]
                 if len(found) == 1:
                     return found[0]
+                if len(found) > 1 and family != "dart":
+                    # The imported file defines the name under more than one object
+                    # (`ltn12.sink.table` beside `ltn12.source.table`): the object
+                    # called on picks the one named after it.
+                    typed = [d for d in found if d.parent and _object_of_type(ref.qualifier, d)]
+                    if len(typed) == 1:
+                        return typed[0]
                 if family == "dart":
                     return None
             if root in _GLOBAL_OBJECTS.get(family or "", ()) and root not in self._type_names:
@@ -513,6 +702,8 @@ class SymbolTable:
                 family == "objc" and ref.name in _OBJC_BUILTIN_MEMBERS
             )
             if family == "dart" and ref.name in _DART_BUILTIN_MEMBERS:
+                builtin = True
+            if ref.name in _SCALA_BUILTIN_MEMBERS and ref.file.endswith(_SCALA_EXTENSIONS):
                 builtin = True
             if builtin and not _named_after(ref.qualifier, target.parent):
                 return None
@@ -563,6 +754,8 @@ class SymbolTable:
                 return found[0]
             if files and len(named) == 1:
                 return named[0]  # this repository's module says so, and only one is defined
+        if ref.name in _SCALA_PREDEF and ref.file.endswith(_SCALA_EXTENSIONS):
+            candidates = [d for d in candidates if self._scala_same_package(ref.file, d)]
         if family == "python":  # pytest fixtures: a conftest.py in this folder or above
             shared = [
                 d
@@ -622,6 +815,31 @@ class SymbolTable:
         found = [d for d in found if d.file == file] or found
         return found[0] if len({d.file for d in found}) == 1 else None
 
+    def _zig_target(
+        self, names: list[str], from_file: str, depth: int = 0
+    ) -> tuple[set[str] | None, DefRow | None]:
+        """What ``names`` (``["Uri", "parse"]``), starting at an import of ``from_file``, reaches:
+        the files the import names (``None``: outside code, empty: can't be placed) and the
+        definition there, following files that pass an import on."""
+        module, original = self.imports[from_file][names[0]]
+        files = self.imported_files(module, original, from_file)
+        if not files:
+            return files, None
+        path = [*(original.split(".") if original else []), *names[1:]]
+        if not path:
+            return files, None
+        owner = ".".join(path[:-1])
+        found = first_overloads([d for d in self.by_name.get(path[-1], []) if d.file in files])
+        exact = [d for d in found if d.parent == owner]
+        if len(exact) == 1:
+            return files, exact[0]
+        for file in files:  # `pub const Server = @import("Server.zig");`
+            if depth < 5 and path[0] in self.imports.get(file, {}):
+                again, target = self._zig_target(path, file, depth + 1)
+                if again is None or target is not None:
+                    return again, target
+        return files, None
+
     def _ocaml_resolve(self, ref: RefRow) -> DefRow | None:
         """What `run x`, `Foo.run x` or `obj#run` reaches. A function is looked for in the modules
         around the call, from the inside out, then in those open there, last one first. A file is
@@ -655,6 +873,39 @@ class SymbolTable:
                     return functions[0] if len(functions) == 1 else None
         return None
 
+    def _scala_visible(self, ref: RefRow, d: DefRow) -> bool:
+        """Whether ``ref`` can reach ``d``: a Scala `def` inside another is only called by its
+        bare name, and only from inside the one that holds it."""
+        if d.kind != "function" or not d.parent or not d.file.endswith(_SCALA_EXTENSIONS):
+            return True
+        holder = next(
+            (
+                o
+                for o in self.by_file[d.file]
+                if o.kind in {"function", "method", "constructor"}
+                and o.qualified_name == d.parent
+                and o.start <= d.start <= o.end
+            ),
+            None,
+        )
+        if holder is None:
+            return True  # in a package object
+        return not ref.qualifier and ref.file == d.file and holder.start <= ref.line <= holder.end
+
+    def _scala_same_package(self, file: str, d: DefRow) -> bool:
+        """Whether the Scala ``file`` can name ``d`` without an import, because ``d`` is directly
+        in its package or that package's object. `Ior.Left` is in the object `Ior`, so it isn't."""
+        here = set(self._packages_of.get(file, ()))
+        if d.file.endswith(_SCALA_EXTENSIONS):
+            there = set(self._packages_of.get(d.file, ()))
+            if not here and not there:
+                return not d.parent
+            shared = here & there
+        else:  # Java and Kotlin packages are folders
+            folder = f"/{posixpath.dirname(d.file)}"
+            shared = {p for p in here if folder.endswith("/" + p.replace(".", "/"))}
+        return bool(shared) and d.parent in {"", *(p.rpartition(".")[2] for p in shared)}
+
     def _go_reaches(self, from_file: str, def_file: str) -> bool:
         """Whether Go code in ``from_file`` can call a method defined in ``def_file`` on some
         value: the same package, or a package its package imports (a variable declared in
@@ -681,39 +932,81 @@ class SymbolTable:
         import is the repository's but can't be placed, ``None`` when it is another project's:
         the standard library or a dependency.
         """
+        family = _language_family(from_file)
+        scala = from_file.endswith(_SCALA_EXTENSIONS)
         key = (
             module,
             original,
-            from_file if module.startswith(".") or _language_family(from_file) == "dart" else "",
+            from_file if module.startswith(".") or family in {"dart", "zig"} or scala else "",
         )
         if key in self._imported_cache:
             return self._imported_cache[key]
-        found: set[str] | None = None
-        if not self._outside(module, from_file):
+        packaged = self._package_files(module, original, from_file) if family == "jvm" else None
+        found = packaged
+        if not packaged and not self._outside(module, from_file):
             own: list[str] = []
             if original and original != "default" and "/" not in module:
                 submodule = module + original if module.endswith(".") else f"{module}.{original}"
                 own = self.module_files(submodule, from_file)
-            found = set(own or self.module_files(module, from_file))
+            placed = set(own or self.module_files(module, from_file))
+            if scala:  # only Java and Kotlin are placed by folder
+                placed = {f for f in placed if not f.endswith(_SCALA_EXTENSIONS)}
             if _language_family(from_file) == "dart":
                 # Follow exports and library parts, never private imports.
-                pending = list(found)
+                pending = list(placed)
                 while pending:
                     file = pending.pop()
                     for name, (uri, _) in self.imports.get(file, {}).items():
                         if name not in (f"export {uri}", f"part {uri}"):
                             continue
                         for target in self.module_files(uri, file):
-                            if target not in found:
-                                found.add(target)
+                            if target not in placed:
+                                placed.add(target)
                                 pending.append(target)
+            found = packaged if scala and not placed else placed
         self._imported_cache[key] = found
+        return found
+
+    def _package_files(self, module: str, original: str, from_file: str) -> set[str] | None:
+        """The Scala files an import names, by the packages they declare: those that define
+        ``original`` in the package ``module``, or the object ``module`` ends with (`a.b.Foo` for
+        `import a.b.Foo.bar`). Empty when the package is known but the name isn't, ``None`` when
+        no file declares the package."""
+        found: set[str] | None = None
+        # `import format.Fen` in `package chess` can mean `chess.format.Fen`.
+        around = sorted(self._packages_of.get(from_file, ()), key=len, reverse=True)
+        for outer in [*around, ""]:
+            parts = [*(outer.split(".") if outer else []), *module.split(".")]
+            size = next(
+                (
+                    n
+                    for n in range(len(parts), 0, -1)
+                    if ".".join(parts[:n]) in self._files_in_package
+                ),
+                0,
+            )
+            if not size:
+                continue
+            files = self._files_in_package[".".join(parts[:size])]
+            name = parts[size] if size < len(parts) else original
+            defining = {
+                d.file
+                for d in self.by_name.get(name, [])
+                # At the top level, or in the package object, which has the package's name.
+                if d.file in files and d.parent in {"", parts[size - 1]}
+            }
+            if defining:
+                return defining
+            if size == len(parts):
+                found = set()
         return found
 
     def _outside(self, module: str, from_file: str) -> bool:
         """Whether an import names another project's code: a Python, Java or JS/TS package the
         repository doesn't contain, or a Go path outside the repository's own modules."""
         family = _language_family(from_file)
+        if family == "zig":
+            return module in {"std", "builtin"}
         if family == "dart":
             if module.startswith("dart:"):
                 return True
@@ -770,7 +1063,9 @@ class SymbolTable:
         """Files in this repository that an import of ``module`` from ``from_file`` refers to."""
         key = (
             module,
-            from_file if module.startswith(".") or _language_family(from_file) == "dart" else "",
+            from_file
+            if module.startswith(".") or _language_family(from_file) in {"dart", "zig"}
+            else "",
         )
         if key in self._module_cache:
             return self._module_cache[key]
@@ -782,6 +1077,11 @@ class SymbolTable:
         if not module:
             return []
         base_dir = posixpath.dirname(from_file)
+        if _language_family(from_file) == "zig":  # a path, relative to the file, or a module name
+            if not module.endswith(".zig"):
+                return []
+            target = posixpath.normpath(posixpath.join(base_dir, module))
+            return [target] if target in self.files else []
         if _language_family(from_file) == "dart":
             if module.startswith("dart:"):
                 return []
@@ -829,15 +1129,23 @@ class SymbolTable:
                 if len(dirs) == 1:
                     return list(self._dirs[dirs[0]])
             return []
+        if _language_family(from_file) == "lua":
+            dotted = module.replace(".", "/")
+            # A Lua module often lives under a `lua/` folder; the segment match finds it
+            # there too. A folder module (`wibox.layout.fixed`) may spread over the other
+            # files of its folder, so they belong to the module as well.
+            lua_endings = (f"{dotted}.lua", f"{dotted}/init.lua")
+            files = [f for f in self.files if f.endswith(lua_endings) and _segment_match(f, dotted)]
+            folders = {posixpath.dirname(f) for f in files if f.endswith("/init.lua")}
+            return files + [
+                f for f in self.files if f not in files and posixpath.dirname(f) in folders
+            ]
         dotted = module.replace(".", "/")
-        # A Lua module often lives under a `lua/` folder; the segment match finds it there too.
         endings = (
             f"{dotted}.py",
             f"{dotted}/__init__.py",
             f"{dotted}.java",
             f"{dotted}.kt",
-            f"{dotted}.lua",
-            f"{dotted}/init.lua",
         )
         return [f for f in self.files if f.endswith(endings) and _segment_match(f, dotted)]
 
@@ -887,11 +1195,13 @@ class SymbolTable:
         return counts
 
     def _type_named(self, name: str, from_file: str) -> DefRow | None:
-        types = [
-            d
-            for d in _same_language(self.by_name.get(name, []), from_file)
-            if d.kind in _TYPE_KINDS
-        ]
+        types = first_overloads(  # a Scala type and its companion object are one
+            [
+                d
+                for d in _same_language(self.by_name.get(name, []), from_file)
+                if d.kind in _TYPE_KINDS
+            ]
+        )
         return types[0] if len(types) == 1 else None
 
 
@@ -907,13 +1217,12 @@ def _segment_match(path: str, dotted: str) -> bool:
 _SHARED_FAMILIES = {
     **dict.fromkeys(("javascript", "typescript"), "js"),
     **dict.fromkeys(("c", "cpp"), "c"),
-    **dict.fromkeys(("java", "kotlin"), "jvm"),
+    **dict.fromkeys(("java", "kotlin", "scala"), "jvm"),
     "bash": "shell",
 }
 _LANGUAGE_FAMILIES = {
     **{ext: _SHARED_FAMILIES.get(lang, lang) for ext, lang in EXTENSION_LANGUAGES.items()},
     **dict.fromkeys((".pyx", ".ipynb"), "python"),
-    ".scala": "jvm",
 }
 
 
@@ -981,15 +1290,22 @@ def prefer_dart_classes(defs: list[DefRow]) -> list[DefRow]:
     ]
 
 
+def _overload_key(d: DefRow) -> tuple[str, str, str, str]:
+    """What the overloads of one definition share. A Scala type and the object of the same name
+    (its companion) are one definition, whether it's a class, trait, enum or type alias."""
+    companion = d.kind in _TYPE_KINDS and d.file.endswith(_SCALA_EXTENSIONS)
+    return d.file, d.parent, d.name, "type" if companion else d.kind
+
+
 def first_overloads(defs: list[DefRow]) -> list[DefRow]:
     """``defs`` with overloads counted once: a name defined several times on one type of one
     file (Java's `toJson(Object)` and `toJson(Object, Type)`, a Python property's getter and
-    setter) is one definition, normally the first. Objective-C method implementations take
-    precedence over declarations. A call reaches one overload, and which one is a type question
-    the symbol table can't answer."""
+    setter; a Scala type and its companion object) is one definition, normally the first.
+    Objective-C method implementations take precedence over declarations. A call reaches one
+    overload, and which one is a type question the symbol table can't answer."""
     first: dict[tuple[str, str, str, str], DefRow] = {}
     for d in defs:
-        key = (d.file, d.parent, d.name, d.kind)
+        key = _overload_key(d)
         existing = first.get(key)
         objc_implementation = (
             existing is not None
@@ -1010,11 +1326,7 @@ def first_overloads(defs: list[DefRow]) -> list[DefRow]:
 def overloads_of(defs: list[DefRow], d: DefRow) -> list[DefRow]:
     """Every overload of ``d`` among ``defs`` (``d`` itself included), in source order."""
     return sorted(
-        (
-            o
-            for o in defs
-            if (o.file, o.parent, o.name, o.kind) == (d.file, d.parent, d.name, d.kind)
-        ),
+        (o for o in defs if _overload_key(o) == _overload_key(d)),
         key=lambda o: o.start,
     )
 

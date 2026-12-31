@@ -129,8 +129,12 @@ class IndexConfig(BaseModel):
             "ocaml",
             "sql",
             "dart",
+            "perl",
+            "julia",
             "lua",
             "solidity",
+            "scala",
+            "zig",
         ]
     )
     # Also index docs, configuration and build files (README, docs/, pyproject.toml, Dockerfile,
