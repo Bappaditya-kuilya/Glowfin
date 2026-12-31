@@ -750,6 +750,204 @@ local rel = require("./lib/local_util")
     assert {r.line for r in parsed.references if r.name == "require"} == {4, 5, 7}
 
 
+def test_elixir_definitions_and_calls(parser: TreeSitterParser) -> None:
+    source = """\
+# Greets users.
+defmodule MyApp.Greeter do
+  alias MyApp.Util
+
+  def greet(name) do
+    message = Util.format(name)
+    helper(message)
+    IO.puts(message)
+  end
+
+  defp helper(value) when is_binary(value) do
+    String.trim(value)
+  end
+
+  def short(name), do: greet(name)
+
+  defmodule Nested do
+    defmacro shout(x) do
+      quote do
+        unquote(x)
+      end
+    end
+  end
+end
+
+defprotocol Size do
+  def size(data)
+end
+
+defimpl Size, for: User do
+  def size(user), do: 1
+end
+"""
+    parsed = parser.parse_file("greeter.ex", source, "elixir")
+    spans = {d.qualified_name: (d.kind, d.start_line, d.end_line) for d in parsed.walk()}
+    assert spans == {
+        "MyApp.Greeter": ("module", 1, 24),  # with its comment
+        "MyApp.Greeter.greet": ("function", 5, 9),
+        "MyApp.Greeter.helper": ("function", 11, 13),
+        "MyApp.Greeter.short": ("function", 15, 15),
+        "MyApp.Greeter.Nested": ("module", 17, 23),
+        "MyApp.Greeter.Nested.shout": ("macro", 18, 22),
+        "Size": ("interface", 26, 28),
+        "Size.size": ("function", 27, 27),
+        "Size.User": ("impl", 30, 32),
+        "Size.User.size": ("function", 31, 31),
+    }
+    defs = _defs(parsed)
+    assert defs["MyApp.Greeter.greet"].parent == "MyApp.Greeter"  # type: ignore[attr-defined]
+    assert defs["MyApp.Greeter.short"].signature == "def short(name), do: greet(name)"  # type: ignore[attr-defined]
+    calls = {(r.qualifier, r.name) for r in parsed.references}
+    assert calls == {
+        ("Util", "format"),
+        ("", "helper"),
+        ("IO", "puts"),
+        ("String", "trim"),
+        ("", "greet"),
+    }
+
+
+def test_elixir_predicate_and_bang_calls_are_recorded(parser: TreeSitterParser) -> None:
+    source = """\
+defmodule MyApp.Valid do
+  def valid?(value), do: value
+
+  def run(value) do
+    valid?(value)
+    String.valid?(value)
+    save!(value)
+  end
+
+  def save!(value), do: value
+end
+"""
+    parsed = parser.parse_file("valid.ex", source, "elixir")
+    names = {d.qualified_name for d in parsed.walk()}
+    assert "MyApp.Valid.valid?" in names
+    assert "MyApp.Valid.save!" in names
+    calls = {(r.qualifier, r.name) for r in parsed.references}
+    assert calls == {("", "valid?"), ("String", "valid?"), ("", "save!")}
+
+
+def test_elixir_dot_calls_without_parentheses_need_a_module(
+    parser: TreeSitterParser,
+) -> None:
+    source = """\
+defmodule MyApp.Mail do
+  def run(user) do
+    user.email
+    __MODULE__.helper
+    MyApp.Mail.helper
+    user.email()
+  end
+
+  def helper(value), do: value
+end
+"""
+    parsed = parser.parse_file("mail.ex", source, "elixir")
+    calls = [(r.qualifier, r.name) for r in parsed.references]
+    assert ("__MODULE__", "helper") in calls
+    assert ("MyApp.Mail", "helper") in calls
+    assert calls.count(("user", "email")) == 1
+
+
+def test_elixir_captures_and_multiline_signatures(parser: TreeSitterParser) -> None:
+    source = """\
+defmodule MyApp.Capture do
+  def run(list) do
+    Enum.map(list, &format/1)
+    Enum.map(list, &Util.run/1)
+    &local/0
+  end
+
+  def format(value), do: value
+
+  def greet(
+        name,
+        greeting \\\\ "hi"
+      ) do
+    {name, greeting}
+  end
+end
+"""
+    parsed = parser.parse_file("capture.ex", source, "elixir")
+    calls = [(r.qualifier, r.name) for r in parsed.references]
+    assert ("", "format") in calls
+    assert ("Util", "run") in calls
+    assert ("", "local") in calls
+    signature = _defs(parsed)["MyApp.Capture.greet"].signature  # type: ignore[attr-defined]
+    assert signature == 'def greet(name, greeting \\\\ "hi") do'
+
+
+def test_elixir_module_names_docs_and_imports(parser: TreeSitterParser) -> None:
+    source = """\
+# Greets users.
+defmodule MyApp.Greeter do
+  @moduledoc \"\"\"
+  Greets people in the app.
+  \"\"\"
+
+  alias MyApp.Util
+  alias MyApp.Other, as: O
+  alias MyApp.{Alpha, Beta}
+  alias MyApp.Deep.{One, Two}
+  import MyApp.Helpers
+  import MyApp.Only, only: [format: 1, parse: 2]
+
+  @doc \"\"\"
+  Formats a greeting.
+  \"\"\"
+  @spec greet(String.t()) :: String.t()
+  def greet(name), do: name
+
+  @doc false
+  def hidden(value), do: value
+end
+"""
+    parsed = parser.parse_file("greeter.ex", source, "elixir")
+    defs = _defs(parsed)
+    greeter = defs["MyApp.Greeter"]
+    assert (greeter.name, greeter.parent) == ("Greeter", "MyApp")  # type: ignore[attr-defined]
+    assert "Greets users." in greeter.docstring  # type: ignore[attr-defined]
+    assert "Greets people in the app." in greeter.docstring  # type: ignore[attr-defined]
+    assert defs["MyApp.Greeter.greet"].docstring == "Formats a greeting."  # type: ignore[attr-defined]
+    assert defs["MyApp.Greeter.hidden"].docstring == ""  # type: ignore[attr-defined]
+    assert [(i.name, i.module, i.original) for i in parsed.imports] == [
+        ("Util", "MyApp.Util", ""),
+        ("O", "MyApp.Other", ""),
+        ("Alpha", "MyApp.Alpha", ""),
+        ("Beta", "MyApp.Beta", ""),
+        ("One", "MyApp.Deep.One", ""),
+        ("Two", "MyApp.Deep.Two", ""),
+        ("MyApp.Helpers", "MyApp.Helpers", "*"),
+        ("format", "MyApp.Only", "format"),
+        ("parse", "MyApp.Only", "parse"),
+    ]
+
+
+def test_elixir_sigil_docstrings(parser: TreeSitterParser) -> None:
+    source = """\
+defmodule MyApp.Greeter do
+  @moduledoc ~S\"\"\"
+  Greets people in the app.
+  \"\"\"
+
+  @doc ~S\"\"\"
+  Formats a greeting.
+  \"\"\"
+  def greet(name), do: name
+end
+"""
+    defs = _defs(parser.parse_file("greeter.ex", source, "elixir"))
+    assert "Greets people in the app." in defs["MyApp.Greeter"].docstring  # type: ignore[attr-defined]
+    assert defs["MyApp.Greeter.greet"].docstring == "Formats a greeting."  # type: ignore[attr-defined]
+
+
 def test_solidity_definitions_and_calls(parser: TreeSitterParser) -> None:
     source = """\
 /// Holds tokens.
