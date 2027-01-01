@@ -668,9 +668,7 @@ class SymbolTable:
                     # `function socket.connect_any()` in this file, beside its require:
                     # a call here means the definition here.
                     own_lua = [
-                        d
-                        for d in candidates
-                        if d.file == ref.file and d.parent and _object_of_type(ref.qualifier, d)
+                        d for d in candidates if d.file == ref.file and d.parent == ref.qualifier
                     ]
                     if len(own_lua) == 1:
                         return own_lua[0]
@@ -678,6 +676,17 @@ class SymbolTable:
                 if files is None:
                     return None  # `time.Duration`, `Arrays.asList`: another project's code
                 found = [d for d in candidates if d.file in files]
+                if not found and family == "lua":
+                    # `require("wibox")` links only `wibox/init.lua`; a call to a module
+                    # below that folder (`wibox.layout.fixed.horizontal()`) looks there
+                    # when the required files hold no such name.
+                    folders = {posixpath.dirname(f) + "/" for f in files if f.endswith("/init.lua")}
+                    if folders:
+                        found = [
+                            d
+                            for d in candidates
+                            if any(d.file.startswith(folder) for folder in folders)
+                        ]
                 if len(found) == 1:
                     return found[0]
                 if len(found) > 1 and family == "lua":
@@ -1210,18 +1219,10 @@ class SymbolTable:
         if _language_family(from_file) == "lua":
             dotted = module.replace(".", "/")
             # A Lua module often lives under a `lua/` folder; the segment match finds it
-            # there too. A folder module (`wibox.layout.fixed`) may spread over the other
-            # files of its folder, so they belong to the module as well.
+            # there too. A folder module (`wibox.layout.fixed`) resolves to its `init.lua`
+            # only; resolve() looks below its folder when that file holds no match.
             lua_endings = (f"{dotted}.lua", f"{dotted}/init.lua")
-            files = [f for f in self.files if f.endswith(lua_endings) and _segment_match(f, dotted)]
-            folders = {posixpath.dirname(f) + "/" for f in files if f.endswith("/init.lua")}
-            return files + [
-                f
-                for f in self.files
-                if f not in files
-                and f.endswith(".lua")
-                and any(f.startswith(folder) for folder in folders)
-            ]
+            return [f for f in self.files if f.endswith(lua_endings) and _segment_match(f, dotted)]
         dotted = module.replace(".", "/")
         endings = (
             f"{dotted}.py",

@@ -278,7 +278,7 @@ def test_lua_require_picks_the_definition_matching_the_object() -> None:
 
 def test_lua_folder_module_includes_the_other_files_in_its_folder() -> None:
     # `wibox.layout.fixed` is a folder module: `horizontal` lives in the
-    # sibling file, not in `init.lua`, but it belongs to the module.
+    # sibling file, not in `init.lua`, and is found when `init.lua` has no match.
     table = SymbolTable(
         [
             _d("wibox/layout/fixed/init.lua", "new", "function", "fixed"),
@@ -289,18 +289,14 @@ def test_lua_folder_module_includes_the_other_files_in_its_folder() -> None:
         [_r("main.lua", "horizontal", "fixed")],
         [("main.lua", "fixed", "wibox.layout.fixed", "")],
     )
-    assert sorted(table.module_files("wibox.layout.fixed", "main.lua")) == [
-        "wibox/layout/fixed/horizontal.lua",
-        "wibox/layout/fixed/init.lua",
-        "wibox/layout/fixed/vertical.lua",
-    ]
+    assert table.module_files("wibox.layout.fixed", "main.lua") == ["wibox/layout/fixed/init.lua"]
     assert _resolved(table, table.refs[0]) == "wibox/layout/fixed/horizontal.lua:fixed.horizontal"
 
 
 def test_lua_call_below_a_folder_module_is_linked() -> None:
     # `local wibox = require("wibox")`, then `wibox.layout.fixed.horizontal()`:
-    # the call has more parts than the required name, so look below the
-    # folder of its `init.lua` too.
+    # the require links only `wibox/init.lua`; the call looks below its
+    # folder only because that file has no match.
     table = SymbolTable(
         [
             _d("wibox/init.lua", "new", "function", "wibox"),
@@ -310,7 +306,22 @@ def test_lua_call_below_a_folder_module_is_linked() -> None:
         [_r("main.lua", "horizontal", "wibox.layout.fixed")],
         [("main.lua", "wibox", "wibox", "")],
     )
+    assert table.imported_files("wibox", "", "main.lua") == {"wibox/init.lua"}
     assert _resolved(table, table.refs[0]) == "wibox/layout/fixed/horizontal.lua:fixed.horizontal"
+
+
+def test_lua_call_to_a_definition_in_the_calling_file_wins_over_the_required_one() -> None:
+    # `local M = require("base.widget")` and `function M.draw()` in this file:
+    # the one-letter object name still means the definition here.
+    table = SymbolTable(
+        [
+            _d("screen.lua", "draw", "function", "M"),
+            _d("base/widget.lua", "draw", "function", "M"),
+        ],
+        [_r("screen.lua", "draw", "M")],
+        [("screen.lua", "M", "base.widget", "")],
+    )
+    assert _resolved(table, table.refs[0]) == "screen.lua:M.draw"
 
 
 def test_lua_and_python_imports_of_one_module_do_not_share_a_cache_entry() -> None:
