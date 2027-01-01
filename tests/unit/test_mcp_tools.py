@@ -666,6 +666,176 @@ async def test_check_statement_reports_the_verdict_and_the_code(
     assert result.data is not None and result.data["verdict"] == "contradicted"
 
 
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True)
+
+
+def _git_repo(tmp_path: Path, name: str, files: dict[str, str]) -> RepoRecord:
+    record = repo(tmp_path, name)
+    root = Path(record.source)
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True, text=True
+    )
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test")
+    for rel, text in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "initial")
+    return record
+
+
+async def test_check_report_checks_claims_against_the_diff_and_checkout(tmp_path: Path) -> None:
+    record = _git_repo(
+        tmp_path,
+        "project",
+        {
+            "pkg/http.py": '"""HTTP."""\n\ndef fetch_page(url):\n    return url\n',
+            "pkg/config.py": "def load_config():\n    return {}\n",
+            "tests/test_http.py": (
+                "from pkg.http import fetch_page\n\n"
+                "def test_fetch_page():\n    assert fetch_page('x') == 'x'\n"
+            ),
+            "README.md": "# Project\n\nHTTP helpers.\n",
+            "docs/guide.md": "# Guide\n\nOld.\n",
+        },
+    )
+    root = Path(record.source)
+    (root / "pkg/http.py").write_text(
+        '"""HTTP."""\n\n'
+        "def fetch_page(url):\n"
+        "    for _ in range(3):\n"
+        "        if url:\n"
+        "            return url\n"
+        "    return url\n",
+        encoding="utf-8",
+    )
+    (root / "tests/test_http.py").write_text(
+        "from pkg.http import fetch_page\n\n"
+        "def test_fetch_page():\n"
+        "    assert fetch_page('x') == 'x'\n"
+        "    assert fetch_page('') == ''\n",
+        encoding="utf-8",
+    )
+    (root / "README.md").write_text("# Project\n\nHTTP helpers with retries.\n", encoding="utf-8")
+    state = FakeState(FakeMetadata([record]))
+    tools = Tools(engine_for(state, root))
+    summary = (
+        "- Added retry logic to `fetch_page`.\n"
+        "- Updated the tests.\n"
+        "- Updated the docs.\n"
+        "- Tests pass.\n"
+        "- Fixed `load_config`.\n"
+        "- Fixed `ghost_function`.\n"
+        "- Updated `docs/guide.md`.\n"
+    )
+    result = await tools.check_report({"summary": summary, "base": "main"}, no_progress())
+    assert result.data is not None
+    claims = result.data["claims"]
+    assert [c["status"] for c in claims] == [
+        "supported",
+        "supported",
+        "supported",
+        "cant_tell",
+        "not_supported",
+        "not_supported",
+        "not_supported",
+    ]
+    assert result.data["counts"] == {"supported": 3, "not_supported": 3, "cant_tell": 1}
+    assert "needs a test run" in claims[3]["reason"]
+    assert "does not change `load_config`" in claims[4]["reason"]
+    assert "`ghost_function` is not in the checkout" in claims[5]["reason"]
+    assert "does not change `docs/guide.md`" in claims[6]["reason"]
+    assert claims[0]["code"]["file"] == "pkg/http.py" and claims[0]["code"]["start"] == 3
+    assert claims[1]["code"]["file"] == "tests/test_http.py"
+    assert claims[2]["code"]["file"] == "README.md"
+    assert "Checked 7 claims against `main`: 3 supported, 3 not supported, 1 can't tell" in (
+        result.text
+    )
+    assert "Supported: Added retry logic to `fetch_page`" in result.text
+    assert "pkg/http.py:3-7" in result.text
+    assert "Can't tell from the code: Tests pass" in result.text
+
+    combined = await tools.check_report(
+        {"summary": "I added retry logic to `fetch_page` and updated the tests.", "base": "main"},
+        no_progress(),
+    )
+    assert combined.data is not None
+    assert [c["claim"] for c in combined.data["claims"]] == [
+        "I added retry logic to `fetch_page`",
+        "updated the tests",
+    ]
+    assert [c["status"] for c in combined.data["claims"]] == ["supported", "supported"]
+
+
+async def test_check_report_falls_back_to_check_statement_for_other_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import glowfin.api.engine
+
+    record = _git_repo(
+        tmp_path, "project", {"pkg/http.py": "def fetch_page(url):\n    return url\n"}
+    )
+    engine = engine_for(FakeState(FakeMetadata([record])), Path(record.source))
+    finding = SimpleNamespace(
+        status="supported",
+        reason="The loop retries three times.",
+        confidence="high",
+        code_file="pkg/http.py",
+        code_start=1,
+        code_end=2,
+        code_symbol="fetch_page",
+        code_excerpt="def fetch_page(url): ...",
+        suggestion=None,
+    )
+    seen: list[str] = []
+
+    async def check(state: Any, record: Any, statement: str) -> Any:
+        seen.append(statement)
+        return finding
+
+    monkeypatch.setattr(glowfin.api.engine, "check_statement", check)
+    result = await Tools(engine).check_report(
+        {"summary": "`fetch_page` retries three times.", "base": "main"}, no_progress()
+    )
+    assert seen == ["`fetch_page` retries three times"]
+    assert result.data is not None
+    assert result.data["claims"][0]["status"] == "supported"
+    assert result.data["claims"][0]["code"]["file"] == "pkg/http.py"
+    assert "Supported: `fetch_page` retries three times" in result.text
+
+    async def unavailable(state: Any, record: Any, statement: str) -> Any:
+        raise glowfin.api.engine.LLMUnavailableError("The code didn't settle it.")
+
+    monkeypatch.setattr(glowfin.api.engine, "check_statement", unavailable)
+    unknown = await Tools(engine).check_report(
+        {"summary": "`fetch_page` retries three times.", "base": "main"}, no_progress()
+    )
+    assert unknown.data is not None
+    assert unknown.data["claims"][0]["status"] == "cant_tell"
+    assert unknown.data["claims"][0]["reason"] == "The code didn't settle it."
+
+
+async def test_check_report_errors_are_tool_errors(tmp_path: Path) -> None:
+    plain = repo(tmp_path, "plain")
+    plain_tools = Tools(engine_for(FakeState(FakeMetadata([plain])), Path(plain.source)))
+    with pytest.raises(ToolError, match="not a git checkout"):
+        await plain_tools.check_report(
+            {"summary": "Updated the tests.", "base": "main"}, no_progress()
+        )
+
+    record = _git_repo(tmp_path, "project", {"a.py": "def a():\n    return 1\n"})
+    tools = Tools(engine_for(FakeState(FakeMetadata([record])), Path(record.source)))
+    with pytest.raises(ToolError, match="not a commit"):
+        await tools.check_report({"summary": "Updated `a`.", "base": "no-such-ref"}, no_progress())
+    with pytest.raises(ToolError, match="summary is empty"):
+        await tools.check_report({"summary": "   ", "base": "main"}, no_progress())
+    with pytest.raises(ToolError, match="No claims"):
+        await tools.check_report({"summary": "- Done\n- Summary:", "base": "main"}, no_progress())
+
+
 async def test_locate_issue_reads_links_and_pasted_text(
     code_repo: tuple[Engine, RepoRecord], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -868,6 +1038,7 @@ def test_every_tool_has_a_consistent_schema(tmp_path: Path) -> None:
         "read_code",
         "ask",
         "check_statement",
+        "check_report",
         "locate_issue",
         "drift_report",
         "list_repositories",
@@ -882,7 +1053,14 @@ def test_every_tool_has_a_consistent_schema(tmp_path: Path) -> None:
         assert invalid_arguments({**required, **defaults}, schema) is None, tool.name
         assert tool.description and tool.title and len(tool.description) < 500
     outside = {t.name for t in tools if t.open_world}  # an LLM or GitHub
-    assert outside == {"ask", "check_statement", "locate_issue", "drift_report", "index_repository"}
+    assert outside == {
+        "ask",
+        "check_statement",
+        "check_report",
+        "locate_issue",
+        "drift_report",
+        "index_repository",
+    }
     assert [t.name for t in tools if not t.read_only] == ["index_repository"]
 
 

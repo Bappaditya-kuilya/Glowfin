@@ -1,9 +1,10 @@
 """The tools Glowfin offers over MCP, on the engine the CLI and the web app use.
 
 Free and local (no LLM, no tokens): ``list_repositories``, ``search_code``, ``find_symbol``,
-``read_code``, ``locate_issue`` and ``drift_report`` (its default checks). Through the LLM
-configured in Glowfin, with Glowfin's own key and budget: ``ask`` (an answer whose every
-sentence cites the lines it comes from and is checked against them) and ``check_statement``.
+``read_code``, ``locate_issue``, ``drift_report`` (its default checks) and the diff checks of
+``check_report``. Through the LLM configured in Glowfin, with Glowfin's own key and budget:
+``ask`` (an answer whose every sentence cites the lines it comes from and is checked against
+them), ``check_statement`` and the statements ``check_report`` can't settle from the diff.
 ``index_repository`` indexes a folder or clone URL, or updates an index after edits.
 
 Each tool answers in Markdown for the model to read, and with the same facts as structured
@@ -50,6 +51,8 @@ the LLM configured in Glowfin (its own key and budget), not yours.
 definitions to read in order, and the tests that call them.
 - check_statement verifies one claim (from docs, an issue, a pull request, or your own \
 conclusion) against the code: supported, contradicted, or not settled.
+- check_report checks the claims in your finishing summary against the diff from a base ref \
+and the checkout: supported with file:line, not supported, or can't tell from the code.
 - drift_report lists documentation that names code that no longer exists or says what the \
 code no longer does.
 - index_repository indexes a folder or clone URL, and updates an index after edits: search \
@@ -727,6 +730,68 @@ class Tools:
             },
         )
 
+    async def check_report(self, args: dict[str, Any], progress: Progress) -> ToolResult:
+        from glowfin.mcp.report import ReportError, check_report
+
+        state, record = await self.engine.repo(args.get("repo"))
+        summary = str(args["summary"]).strip()
+        base = str(args["base"]).strip()
+        if not summary:
+            raise ToolError("The summary is empty.")
+        await progress(1, 2, "Checking the summary against the diff")
+        try:
+            checks = await check_report(state, record, summary, base)
+        except ReportError as exc:
+            raise ToolError(str(exc)) from None
+        await progress(2, 2, "Checked the claims")
+        counts = {
+            status: sum(1 for check in checks if check.status == status)
+            for status in ("supported", "not_supported", "cant_tell")
+        }
+        labels = {
+            "supported": "Supported",
+            "not_supported": "Not supported",
+            "cant_tell": "Can't tell from the code",
+        }
+        noun = "claim" if len(checks) == 1 else "claims"
+        lines = [
+            f"Checked {len(checks)} {noun} against `{base}`: {counts['supported']} supported, "
+            f"{counts['not_supported']} not supported, {counts['cant_tell']} can't tell from "
+            "the code."
+        ]
+        link = _permalinks(record)
+        data_claims: list[dict[str, Any]] = []
+        for check in checks:
+            suffix = ""
+            code = None
+            if check.file:
+                suffix = f" — {_location(check.file, check.start, check.end)}"
+                code = {
+                    "file": check.file,
+                    "start": check.start,
+                    "end": check.end,
+                    "symbol": check.symbol,
+                    "permalink": link(
+                        check.file,
+                        check.start or 1,
+                        check.end or check.start or 1,
+                    ),
+                }
+            reason = f" — {check.reason}" if check.reason else ""
+            lines.append(f"- {labels[check.status]}: {check.claim}{suffix}{reason}")
+            data_claims.append(
+                {
+                    "claim": check.claim,
+                    "status": check.status,
+                    "reason": check.reason,
+                    "code": code,
+                }
+            )
+        return ToolResult(
+            "\n".join(lines),
+            {"repo": record.name, "base": base, "counts": counts, "claims": data_claims},
+        )
+
     async def locate_issue(self, args: dict[str, Any], progress: Progress) -> ToolResult:
         from glowfin.explore.issues import (
             IssueFetchError,
@@ -1071,6 +1136,34 @@ def build(engine: Engine) -> list[Tool]:
             "the free checks can't settle it.",
             _schema({"statement": {"type": "string", "maxLength": 2000}, **repo}, ["statement"]),
             t.check_statement,
+            open_world=True,
+        ),
+        Tool(
+            "check_report",
+            "Check a work report",
+            "Check each claim in a coding agent's finishing summary against the diff from a "
+            "base ref and the checkout: supported with file:line, not supported, or can't tell "
+            "from the code (for example, tests pass needs a test run). Local for diff claims; "
+            "uses the LLM for statements the diff can't check.",
+            _schema(
+                {
+                    "summary": {
+                        "type": "string",
+                        "description": "The finishing summary whose claims about the code to "
+                        "check.",
+                        "maxLength": 20000,
+                    },
+                    "base": {
+                        "type": "string",
+                        "description": "The base branch, tag or commit to compare with "
+                        "(for example `main`).",
+                        "maxLength": 300,
+                    },
+                    **repo,
+                },
+                ["summary", "base"],
+            ),
+            t.check_report,
             open_world=True,
         ),
         Tool(

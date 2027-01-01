@@ -69,6 +69,18 @@ This tool can reach outside your machine, as its description says.
 | `statement` | `string` |  |
 | `repo` (optional) | `string` | The repository: its name, id, folder or URL. Default: the repository the workspace is in. |
 
+### `check_report`
+
+**Check a work report.** Check each claim in a coding agent's finishing summary against the diff from a base ref and the checkout: supported with file:line, not supported, or can't tell from the code (for example, tests pass needs a test run). Local for diff claims; uses the LLM for statements the diff can't check.
+
+This tool can reach outside your machine, as its description says.
+
+| Argument | Type | What it is |
+|---|---|---|
+| `summary` | `string` | The finishing summary whose claims about the code to check. |
+| `base` | `string` | The base branch, tag or commit to compare with (for example `main`). |
+| `repo` (optional) | `string` | The repository: its name, id, folder or URL. Default: the repository the workspace is in. |
+
 ### `locate_issue`
 
 **Locate an issue in the code.** Where a GitHub issue (its link) or bug report (its text) lives in the code: the definitions to read, in call order, each with why it was chosen (a stack trace frame, a name it mentions, its description), and the tests that call them. Local, no LLM; a link is read from GitHub.

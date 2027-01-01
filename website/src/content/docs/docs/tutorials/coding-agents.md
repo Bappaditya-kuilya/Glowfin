@@ -9,10 +9,12 @@ sidebar:
 so Claude Code, Cursor, VS Code, Claude Desktop and other MCP clients can use it as a set of
 tools. The agent gets search by meaning and by name across a large codebase, definitions with
 their real call sites, answers whose every sentence cites the lines it comes from and is checked
-against them, a fact-check for any statement about the code, and the documentation drift report.
+against them, a fact-check for any statement about the code, a check of its finishing summary
+against the diff, and the documentation drift report.
 
 The search, symbol and reading tools are local and cost no tokens. Answers and fact-checks use
-the LLM configured in Glowfin, with Glowfin's own key and budget, not the agent's.
+the LLM configured in Glowfin, with Glowfin's own key and budget, not the agent's. The diff
+checks in `check_report` run locally; only statements they can't settle use that LLM.
 
 ## Set it up
 
@@ -94,6 +96,7 @@ Every argument of every tool is in the [MCP tools reference](/docs/reference/mcp
 | `read_code` | Numbered lines of a file in the repository, up to 400 at a time | Local |
 | `ask` | An answer from the code; every sentence cites `file:line` ranges and is checked against them, and it says so when the code doesn't answer the question | LLM |
 | `check_statement` | Checks one statement (from docs, an issue, a pull request, or the agent's own conclusion): supported, contradicted, names something that doesn't exist, or not settled, with the code that shows it | Local first, LLM if needed |
+| `check_report` | Checks each claim in a coding agent's finishing summary against the diff from a base ref and the checkout: supported with `file:line`, not supported, or can't tell from the code (for example, `tests pass` needs a test run) | Local for diff claims; LLM for statements the diff can't settle |
 | `locate_issue` | The code a GitHub issue (link or pasted text) is about: where to start, the places to read in order, the tests that call them, and names the issue mentions that the checkout doesn't have | Local; reads a linked issue from GitHub |
 | `drift_report` | Documentation that no longer matches the code. Returns the latest report, or runs the checks; `llm: true` also checks statements with the LLM | Local; LLM with `llm` |
 | `list_repositories` | What is indexed, and which repository the workspace is in | Local |
@@ -113,6 +116,41 @@ share a method name is left out rather than guessed.
 cites, the result names that sentence, so the agent knows what to check before relying on it.
 A question the code doesn't answer gets "Not found in <repo>", not an error.
 
+## Check the finishing summary
+
+Coding agents end a task with a summary such as "I added retry logic to `fetch_page` and updated
+the tests". Have the agent run it through `check_report` before it hands the work back, with the
+base ref the task started from:
+
+> Before you finish, call Glowfin's `check_report` with your summary of the changes and
+> `base: "main"`. Fix anything it marks not supported, and report anything it can't tell from the
+> code instead of claiming it.
+
+For example, after editing `pkg/http.py` and `tests/test_http.py` and committing to a branch
+from `main`, the agent's call is:
+
+```json
+{
+  "summary": "I added retry logic to `fetch_page` and updated the tests. Tests pass.",
+  "base": "main"
+}
+```
+
+The result has one verdict per claim:
+
+```text
+Checked 3 claims against `main`: 2 supported, 0 not supported, 1 can't tell from the code.
+
+- Supported: I added retry logic to `fetch_page` — pkg/http.py:12-24
+- Supported: updated the tests — tests/test_http.py:18-31
+- Can't tell from the code: Tests pass — It needs a test run; the diff and the checkout cannot show that it passes.
+```
+
+A claim about the diff is checked locally against the changed lines and the current checkout.
+Statements that aren't about what changed go through `check_statement` and use the LLM when the
+local checks can't settle them. The agent's own model reads the verdicts, so it can correct a
+wrong summary before you do.
+
 ## Keeping the index current
 
 Search and answers read the last index. When a result comes from a file that changed after it
@@ -122,10 +160,11 @@ takes seconds.
 
 ## What leaves your machine
 
-- `search_code`, `find_symbol`, `read_code`, `list_repositories`, `drift_report` (by default)
-  and `index_repository` for a folder run entirely on your machine.
-- `ask`, `check_statement` (when the local checks can't settle it) and `drift_report` with
-  `llm: true` send excerpts of the code to the LLM provider configured in Glowfin. API keys and
+- `search_code`, `find_symbol`, `read_code`, `list_repositories`, `drift_report` (by default),
+  `check_report`'s diff checks and `index_repository` for a folder run entirely on your machine.
+- `ask`, `check_statement` and `check_report` (when the local checks can't settle a statement)
+  and `drift_report` with `llm: true` send excerpts of the code to the LLM provider configured
+  in Glowfin. API keys and
   tokens in those excerpts are masked first (`[generation] redact_secrets`). With Ollama nothing
   leaves your machine.
 - `index_repository` with a URL clones that repository.
