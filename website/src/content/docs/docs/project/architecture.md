@@ -19,36 +19,17 @@ Glowfin has five modes sharing the same storage layer:
 
 ```mermaid
 flowchart TB
-    Browser["🖥️ Browser: React SPA<br/>Chat · Repositories · Doc drift · Settings"]
+    accTitle: How Glowfin's parts fit together
+    Browser["🖥️ Browser: React SPA<br/>Briefs · Tours · Map · Doc drift · Settings"]
     Browser <-->|"HTTP requests / SSE stream"| Server
 
     subgraph App["FastAPI server (server.py) · single process · localhost:8000"]
         Server["API routers + AppState<br/>(config, storage handles, local models loaded once)"]
-
-        subgraph Ingest["Ingestion (index time)"]
-            direction LR
-            ING["walker → parser / doc splitter → chunker →<br/>embedder + keywords + symbol table"]
-        end
-
-        subgraph Retrieve["Retrieval (query time)"]
-            direction LR
-            RET["router → dense + keywords + symbols →<br/>RRF + graph neighbours → reranker"]
-        end
-
-        subgraph Gen["Generation + Verification"]
-            direction LR
-            GEN["grounded prompt → LLM →<br/>citation validator → grounding scorer"]
-        end
-
-        subgraph Explore["Explore"]
-            direction LR
-            EXP["tours: retrieve → stops in reading order →<br/>verified notes · diagrams: symbol table"]
-        end
-
-        subgraph Drift["Drift detector (drift mode)"]
-            direction LR
-            DRF["statements → stale names + values →<br/>LLM judge (cached) → report"]
-        end
+        Ingest["<b>Ingestion (index time)</b><br/>walker → parser / doc splitter → chunker →<br/>embedder + keywords + symbol table"]
+        Retrieve["<b>Retrieval (query time)</b><br/>router → dense + keywords + symbols →<br/>RRF + graph neighbours → reranker"]
+        Gen["<b>Generation + Verification</b><br/>grounded prompt → LLM →<br/>citation validator → grounding scorer"]
+        Explore["<b>Explore</b><br/>tours: retrieve → stops in reading order →<br/>verified notes · diagrams: symbol table"]
+        Drift["<b>Drift detector (drift mode)</b><br/>statements → stale names + values →<br/>LLM judge (cached) → report"]
     end
 
     subgraph Storage["💾 Local storage: ~/.glowfin/&lt;repo_id&gt;/"]
@@ -541,7 +522,8 @@ Protocol: JSON-RPC 2.0 on stdin/stdout, one message per line. Guide: [mcp.md](/d
 ## Drift Detection Mode
 
 ```mermaid
-flowchart LR
+flowchart TB
+    accTitle: How the drift check works
     D(["glowfin drift / Action / UI"]) --> Docs["docset.py<br/>each doc file's role:<br/>current, process, versioned,<br/>translation, design, history..."]
     Docs -->|"current, process"| St["statements.py<br/>sentences, list items,<br/>table rows, example lines"]
     St --> Men["mentions.py<br/>names in code formatting,<br/>typed and attributed"]
@@ -704,7 +686,8 @@ app shows them within seconds.
 ### Index time
 
 ```mermaid
-flowchart LR
+flowchart TB
+    accTitle: How a repository is indexed
     Start(["glowfin index ./myrepo"]) --> Walker["walker.py<br/>git walk + ignore file<br/>code, docs, config"]
     Walker -->|"changed files only"| Parser["parser.py / documents.py<br/>definitions, calls, imports"]
     Parser -->|"ParsedFile"| Chunker["chunker.py<br/>syntax-tree chunks + headers"]
@@ -724,6 +707,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
+    accTitle: How a question is answered
     Q(["User question"]) --> Router["router.py<br/>lookup · setup · overview · code"]
 
     Router --> Dense["dense<br/>LanceDB vectors · top-20"]

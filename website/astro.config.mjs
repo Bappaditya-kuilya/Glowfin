@@ -4,6 +4,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { unified } from '@astrojs/markdown-remark';
 import remarkBaseLinks from './src/plugins/remark-base-links.mjs';
+import remarkMermaid from './src/plugins/remark-mermaid.mjs';
 import { REPO, SITE, BASE, SLACK_INVITE, sidebar } from './src/site.mjs';
 
 // The version shown in the header comes from the Python package itself.
@@ -15,7 +16,7 @@ export default defineConfig({
 	base: BASE,
 	trailingSlash: 'always',
 	redirects: { '/slack': SLACK_INVITE },
-	markdown: { processor: unified({ remarkPlugins: [[remarkBaseLinks, { base: BASE }]] }) },
+	markdown: { processor: unified({ remarkPlugins: [[remarkBaseLinks, { base: BASE }], remarkMermaid] }) },
 	vite: { define: { __GLOWFIN_VERSION__: JSON.stringify(version) } },
 	integrations: [
 		starlight({

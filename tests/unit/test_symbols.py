@@ -1513,6 +1513,114 @@ def test_java_imports_scala_code_by_package(tmp_path: Path) -> None:
     assert found is not None and found.file == FEN
 
 
+def test_kotlin_imports_pick_the_class_among_two_of_the_same_name(tmp_path: Path) -> None:
+    helper = "package com.acme.{}\n\nobject Helper {{\n    fun go() {{}}\n}}\n"
+    files = {
+        "src/com/acme/app/Main.kt": (
+            "package com.acme.app\n\nimport com.acme.util.Helper\n\n"
+            "class Main {\n    fun run() {\n        Helper.go()\n    }\n}\n"
+        ),
+        "src/com/acme/util/Helper.kt": helper.format("util"),
+        "src/com/acme/legacy/Helper.kt": helper.format("legacy"),
+    }
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    parsed = [parser.parse_file(path, source, "kotlin") for path, source in files.items()]
+    store.replace_files([file_symbols(p, chunker.chunk_file(p)) for p in parsed])
+    table = store.load()
+    found = table.resolve(_ref(table, "src/com/acme/app/Main.kt", "go"))  # type: ignore[arg-type]
+    assert found is not None and found.file == "src/com/acme/util/Helper.kt"
+    assert ("src/com/acme/app/Main.kt", "src/com/acme/util/Helper.kt") in table.file_edges()
+
+
+def _kotlin_table(tmp_path: Path, files: dict[str, str]) -> SymbolTable:
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    parsed = [parser.parse_file(path, source, "kotlin") for path, source in files.items()]
+    store.replace_files([file_symbols(p, chunker.chunk_file(p)) for p in parsed])
+    return store.load()
+
+
+def _kotlin_target(table: SymbolTable, file: str, name: str) -> str | None:
+    found = table.resolve(_ref(table, file, name))  # type: ignore[arg-type]
+    return f"{found.file}:{found.qualified_name}" if found else None
+
+
+def test_kotlin_imports_find_a_file_outside_its_package_folder(tmp_path: Path) -> None:
+    helper = "package com.acme.{}\n\nobject Helper {{\n    fun process() {{}}\n}}\n"
+    table = _kotlin_table(
+        tmp_path,
+        {
+            "src/Main.kt": (
+                "package com.acme.app\n\nimport com.acme.util.Helper\n\n"
+                "class Main {\n    fun run() {\n        Helper.process()\n    }\n}\n"
+            ),
+            # Kotlin doesn't need a file in its package's folder.
+            "src/util/Helper.kt": helper.format("util"),
+            "src/legacy/Helper.kt": helper.format("legacy"),
+        },
+    )
+    assert _kotlin_target(table, "src/Main.kt", "process") == "src/util/Helper.kt:Helper.process"
+
+
+REQUEST_BODY = """\
+package okhttp3
+
+import java.io.File
+
+abstract class RequestBody {
+    companion object {
+        @JvmStatic
+        fun File.asRequestBody(): RequestBody {
+            return create()
+        }
+    }
+}
+
+fun String.toBody(): RequestBody = create()
+
+fun close() {}
+"""
+
+
+def _upload(package: str, imports: str = "") -> str:
+    return (
+        f"package {package}\n\nimport java.io.File\n{imports}\n"
+        "class Upload {\n"
+        "    fun send() {\n"
+        '        File("a").asRequestBody()\n'
+        '        File("a").close()\n'
+        "    }\n"
+        "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("package", "imports", "expected"),
+    [
+        # An extension in the same package, or one the file imports by name.
+        ("okhttp3", "", "okhttp/RequestBody.kt:RequestBody.asRequestBody"),
+        (
+            "com.acme",
+            "import okhttp3.RequestBody.Companion.asRequestBody\n",
+            "okhttp/RequestBody.kt:RequestBody.asRequestBody",
+        ),
+        # Elsewhere, and not imported: the library's own method, for all we know.
+        ("com.acme", "", None),
+    ],
+)
+def test_kotlin_calls_on_a_library_type_reach_this_repositorys_extensions(
+    tmp_path: Path, package: str, imports: str, expected: str | None
+) -> None:
+    table = _kotlin_table(
+        tmp_path,
+        {"okhttp/RequestBody.kt": REQUEST_BODY, "app/Upload.kt": _upload(package, imports)},
+    )
+    assert _kotlin_target(table, "app/Upload.kt", "asRequestBody") == expected
+    # `close` in the same package is no extension of `File`: `File.close()` isn't it.
+    assert _kotlin_target(table, "app/Upload.kt", "close") is None
+
+
 def test_scala_packages_are_replaced_and_deleted_with_their_file(tmp_path: Path) -> None:
     _scala_table(tmp_path, {"a.scala": "package old\nclass A\n", "b.scala": "package b\nclass B\n"})
     table = _scala_table(tmp_path, {"a.scala": "package a\nclass A\n"})
@@ -1818,3 +1926,202 @@ def test_a_package_of_the_stdlib_name_at_the_root_stays_inside() -> None:
     table = SymbolTable(defs, [], imports)
 
     assert table._outside("csv", "app.py") is False
+
+
+def _js_link(
+    tmp_path: Path, files: dict[str, str], app: str, name: str = "renderButton"
+) -> str | None:
+    """The file that the call to ``name`` in ``src/app.ts`` links to."""
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    facts = []
+    for path, source in {**files, "src/app.ts": app}.items():
+        parsed = parser.parse_file(path, source, "typescript")
+        facts.append(file_symbols(parsed, chunker.chunk_file(parsed)))
+    store.replace_files(facts)
+    table = store.load()
+    target = table.resolve(next(r for r in table.refs if r.file == "src/app.ts" and r.name == name))
+    return target.file if target else None
+
+
+_BUTTON = "export function renderButton(label: string) {\n  return label;\n}\n"
+# A second function of the same name, so a call links only when the imports are followed.
+_BUTTONS = {"src/ui/button.ts": _BUTTON, "src/legacy/button.ts": _BUTTON}
+_USE = "import { renderButton } from './ui';\nexport function main() {\n  renderButton('ok');\n}\n"
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        "export * from './button';\n",
+        "export { renderButton } from './button';\n",
+        "export * from './button.js';\n",
+    ],
+)
+def test_js_call_links_through_a_barrel_file(tmp_path: Path, barrel: str) -> None:
+    files = {**_BUTTONS, "src/ui/index.ts": barrel}
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize(
+    ("barrel", "app", "name"),
+    [
+        (
+            "export { renderButton as draw } from './button';\n",
+            "import { draw } from './ui';\nexport const main = () => draw('ok');\n",
+            "draw",
+        ),
+        (
+            "export * from './button';\n",
+            "import { renderButton as rb } from './ui';\nexport const main = () => rb('ok');\n",
+            "rb",
+        ),
+        (
+            "export * from './button';\n",
+            "import * as ui from './ui';\nexport const main = () => ui.renderButton('ok');\n",
+            "renderButton",
+        ),
+    ],
+)
+def test_js_barrel_follows_renamed_and_namespace_imports(
+    tmp_path: Path, barrel: str, app: str, name: str
+) -> None:
+    files = {**_BUTTONS, "src/ui/index.ts": barrel}
+    assert _js_link(tmp_path, files, app, name) == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        "export { default as renderButton } from './button';\n",
+        "export { default as renderButton } from './inner';\n",
+    ],
+)
+def test_js_barrel_follows_a_default_export(tmp_path: Path, barrel: str) -> None:
+    default = "export default " + _BUTTON.removeprefix("export ")
+    files = {
+        **_BUTTONS,
+        "src/ui/button.ts": default,
+        "src/ui/inner.ts": "export { default } from './button';\n",
+        "src/ui/index.ts": barrel,
+    }
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"
+
+
+def test_js_barrels_can_re_export_each_other(tmp_path: Path) -> None:
+    files = {
+        **_BUTTONS,
+        "src/ui/index.ts": "export * from './forms';\n",
+        "src/ui/forms/index.ts": "export * from '../index';\nexport * from '../button';\n",
+    }
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"
+
+
+def test_js_static_method_of_a_class_behind_a_barrel(tmp_path: Path) -> None:
+    widget = "export class Button {\n  static create() {\n    return 1;\n  }\n}\n"
+    files = {
+        "src/ui/button.ts": widget,
+        "src/legacy/button.ts": widget,
+        "src/ui/index.ts": "export * from './button';\n",
+    }
+    app = "import { Button } from './ui';\nexport const main = () => Button.create();\n"
+    assert _js_link(tmp_path, files, app, "create") == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        # Two files export the name: JavaScript rejects this, so neither is picked.
+        "export * from './button';\nexport * from '../legacy/button';\n",
+        # `export * as ns` does not pass the names on by themselves.
+        "export * as ns from './button';\n",
+    ],
+)
+def test_js_barrel_does_not_guess(tmp_path: Path, barrel: str) -> None:
+    files = {**_BUTTONS, "src/ui/index.ts": barrel}
+    assert _js_link(tmp_path, files, _USE) is None
+
+
+def test_js_named_re_export_wins_over_a_private_function_of_the_barrel(tmp_path: Path) -> None:
+    barrel = "export { renderButton } from './button';\nfunction renderButton() {}\n"
+    files = {**_BUTTONS, "src/ui/index.ts": barrel}
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        "export * from '@preact/signals-core';\n",
+        "export { renderButton } from '@preact/signals-core';\n",
+        "export * from './inner';\n",
+    ],
+)
+def test_js_barrel_leaves_a_name_from_an_outside_package_unlinked(
+    tmp_path: Path, barrel: str
+) -> None:
+    files = {
+        # The only `renderButton` here, and not the one the barrel passes on.
+        "src/legacy/button.ts": _BUTTON,
+        "src/ui/inner.ts": "export * from '@preact/signals-core';\n",
+        "src/ui/index.ts": barrel,
+    }
+    assert _js_link(tmp_path, files, _USE) is None
+
+
+def test_js_barrel_with_an_outside_export_still_links_its_own_names(tmp_path: Path) -> None:
+    barrel = "export * from '@preact/signals-core';\nexport * from './button';\n"
+    files = {**_BUTTONS, "src/ui/index.ts": barrel}
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize("module", ["@acme/core", "@/core/button"])
+def test_js_barrel_of_the_repositorys_own_package_keeps_its_links(
+    tmp_path: Path, module: str
+) -> None:
+    files = {
+        "packages/core/src/button.ts": _BUTTON,
+        "src/ui/index.ts": f"export * from '{module}';\nexport const VERSION = () => 1;\n",
+    }
+    assert _js_link(tmp_path, files, _USE) == "packages/core/src/button.ts"
+
+
+def test_js_call_on_an_exported_object_links_behind_an_outside_export(tmp_path: Path) -> None:
+    files = {
+        "src/ui/api.ts": (
+            "class Api {\n  fetchAll() {\n    return 1;\n  }\n}\nexport const api = new Api();\n"
+        ),
+        "src/ui/index.ts": "export * from './api';\nexport * from '@preact/signals-core';\n",
+    }
+    app = "import { api } from './ui';\nexport const main = () => api.fetchAll();\n"
+    assert _js_link(tmp_path, files, app, "fetchAll") == "src/ui/api.ts"
+
+
+def test_js_method_in_the_calling_file_does_not_stop_a_barrel_link(tmp_path: Path) -> None:
+    files = {**_BUTTONS, "src/ui/index.ts": "export * from './button';\n"}
+    app = (
+        "import { renderButton } from './ui';\n"
+        "export class View {\n"
+        "  renderButton() {\n"
+        "    return renderButton('ok');\n"
+        "  }\n"
+        "}\n"
+    )
+    assert _js_link(tmp_path, files, app) == "src/ui/button.ts"
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    ["export * from './button';\n", "export * from './types';\nexport * from './button';\n"],
+)
+def test_js_barrel_picks_the_function_over_a_type_of_the_same_name(
+    tmp_path: Path, barrel: str
+) -> None:
+    alias = "export type renderButton = (label: string) => string;\n"
+    shape = "export interface renderButton {\n  label: string;\n}\n"
+    files = {
+        **_BUTTONS,
+        "src/ui/button.ts": _BUTTON if "types" in barrel else alias + _BUTTON,
+        "src/ui/types.ts": shape,
+        "src/ui/index.ts": barrel,
+    }
+    assert _js_link(tmp_path, files, _USE) == "src/ui/button.ts"

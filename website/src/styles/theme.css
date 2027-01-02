@@ -205,3 +205,34 @@ header.header .gf-theme-toggle {
 site-search dialog:focus-visible {
 	outline: none;
 }
+
+/* Mermaid diagrams, drawn while the site is built (remark-mermaid.mjs). A wide one scrolls
+   sideways on a narrow screen instead of shrinking until it can't be read. */
+.gf-diagram {
+	--mermaid-fontFamily: var(--sl-font);
+	--mermaid-background: var(--sl-color-black);
+	--mermaid-mainBkg: var(--gf-chip);
+	--mermaid-nodeBorder: var(--sl-color-gray-4);
+	--mermaid-nodeTextColor: var(--sl-color-white);
+	--mermaid-strokeWidth: 1px;
+	--mermaid-lineColor: var(--sl-color-gray-3);
+	--mermaid-arrowheadColor: var(--sl-color-gray-3);
+	--mermaid-edgeLabelBackground: var(--sl-color-black);
+	--mermaid-flowchartEdgeLabelColor: var(--sl-color-gray-2);
+	--mermaid-titleColor: var(--sl-color-gray-2);
+	--mermaid-dropShadow: none;
+
+	margin-block: 1.5rem;
+	overflow-x: auto;
+}
+.gf-diagram svg {
+	display: block;
+	height: auto;
+	min-width: var(--gf-diagram-min);
+	margin-inline: auto;
+}
+/* Mermaid gives each group a pastel of its own, for white pages only. */
+.gf-diagram .cluster rect {
+	fill: none;
+	stroke: var(--sl-color-gray-5);
+}
