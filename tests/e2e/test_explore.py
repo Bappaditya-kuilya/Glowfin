@@ -14,7 +14,7 @@ import glowfin.config as config_module
 from glowfin import cli
 from glowfin.cli import _common
 from glowfin.server import create_app
-from tests.e2e.conftest import collect_sse, index_demo, make_state
+from tests.e2e.conftest import FakeLLM, collect_sse, index_demo, make_state
 from tests.e2e.test_app_api import client_for
 
 # The demo repo: router.py has handle_route (lines 1-2) calling resolve (lines 5-6).
@@ -23,6 +23,26 @@ _TOUR = (
     "### C1\n`handle_route` returns `resolve` of the `path` [C1:1-2].\n"
     "### C2\n`resolve` strips the `path` [C2:5-6].\n"
 )
+_TOUR_WITH_DROPPED = (
+    "### Overview\n`handle_route` returns `resolve` of the `path` [C1:1-2].\n"
+    "### C1\n`handle_route` returns `resolve` of the `path` [C1:1-2]. "
+    "The database caches every password hash [C1:1-2].\n"
+    "### C2\n`resolve` strips the `path` [C2:5-6].\n"
+)
+_TOUR_ALL_UNSUPPORTED = (
+    "### Overview\nThe database caches every password hash [C1:1-2].\n"
+    "### C1\nThe database caches every password hash [C1:1-2].\n"
+    "### C2\nThe database caches every password hash [C2:5-6].\n"
+)
+
+
+def _index_repo(state: Any, tmp_path: Path, name: str, files: dict[str, str]) -> str:
+    repo = tmp_path / name
+    for path, text in files.items():
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return state.pipeline.index(repo, name=name).repo_id
 
 
 @pytest.fixture(autouse=True)
@@ -204,6 +224,13 @@ def test_cli_tour(cli_state: tuple[Any, str], tmp_path: Path) -> None:
     data = json.loads(plain.output)
     assert data["written"] is False and data["usage"] is None
 
+    markdown = tmp_path / "routing.md"
+    as_md = runner.invoke(
+        cli.app, ["tour", "how routing works", "-r", repo_id, "-o", str(markdown)]
+    )
+    assert as_md.exit_code == 0, as_md.output
+    assert markdown.read_text().startswith("# Tour: how routing works")
+
 
 _ISSUE = (
     "KeyError when routing an unknown path\n\n"
@@ -296,3 +323,252 @@ def test_cli_issue_reads_piped_text_in_any_encoding(
     result = CliRunner().invoke(cli.app, ["issue", "-", "-r", repo_id], input=piped)
     assert result.exit_code == 0, result.output
     assert "Start with resolve" in result.output
+
+
+def test_cli_diagram_links_to_the_commit_and_checks_its_input(
+    cli_state: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, repo_id = cli_state
+    demo = tmp_path / "demo"
+    subprocess.run(["git", "init", "-q", str(demo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(demo), "remote", "add", "origin", "https://github.com/o/demo"],
+        check=True,
+    )
+    state.metadata.upsert_repo(repo_id, "demo", str(demo), status="ready", head_sha="abc123")
+    runner = CliRunner()
+    linked = runner.invoke(cli.app, ["diagram", "handle_route", "-r", repo_id, "--mermaid"])
+    assert linked.exit_code == 0, linked.output
+    assert 'href "https://github.com/o/demo/blob/abc123/router.py#L1-L2"' in linked.output
+
+    bad_suffix = runner.invoke(
+        cli.app, ["diagram", "handle_route", "-r", repo_id, "-o", str(tmp_path / "flow.txt")]
+    )
+    assert bad_suffix.exit_code == 2
+    assert "Save diagrams as .md" in bad_suffix.output
+
+    from glowfin.storage.paths import symbols_db_path
+
+    symbols_db_path(tmp_path / "data", repo_id).unlink()
+    missing_table = runner.invoke(cli.app, ["diagram", "handle_route", "-r", repo_id])
+    assert missing_table.exit_code == 1
+    assert "without a symbol table" in missing_table.output
+
+
+def test_cli_diagram_lists_ambiguous_targets(cli_state: tuple[Any, str], tmp_path: Path) -> None:
+    state, _ = cli_state
+    repo_id = _index_repo(
+        state,
+        tmp_path,
+        "ambiguous",
+        {
+            "a.py": "def helper():\n    return 1\n",
+            "b.py": "def helper():\n    return 2\n",
+        },
+    )
+    result = CliRunner().invoke(cli.app, ["diagram", "helper", "-r", repo_id])
+    assert result.exit_code == 2
+    assert "defined in 2 places" in result.output
+    assert "a.py:1" in result.output and "b.py:1" in result.output
+
+
+def test_cli_diagram_prints_the_module_map(cli_state: tuple[Any, str], tmp_path: Path) -> None:
+    state, _ = cli_state
+    repo_id = _index_repo(
+        state,
+        tmp_path,
+        "modules",
+        {
+            "main.py": "from lib import helper\n\ndef run():\n    return helper()\n",
+            "lib.py": "def helper():\n    return 1\n",
+        },
+    )
+    result = CliRunner().invoke(cli.app, ["diagram", "-r", repo_id])
+    assert result.exit_code == 0, result.output
+    assert "Module map" in result.output
+    assert "main.py" in result.output and "lib.py" in result.output
+    assert "uses lib.py" in result.output
+
+
+def test_cli_diagram_shows_callers_and_shared_callees(
+    cli_state: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, repo_id = cli_state
+    runner = CliRunner()
+    callers = runner.invoke(cli.app, ["diagram", "resolve", "-r", repo_id])
+    assert callers.exit_code == 0, callers.output
+    assert "Called by" in callers.output and "handle_route" in callers.output
+    assert "It calls nothing else in the index." in callers.output
+
+    diamond_id = _index_repo(
+        state,
+        tmp_path,
+        "diamond",
+        {
+            "flow.py": (
+                "def main():\n"
+                "    return a() + a() + b()\n\n"
+                "def a():\n"
+                "    return shared()\n\n"
+                "def b():\n"
+                "    return shared()\n\n"
+                "def shared():\n"
+                "    return 1\n"
+            )
+        },
+    )
+    flow = runner.invoke(cli.app, ["diagram", "main", "-r", diamond_id])
+    assert flow.exit_code == 0, flow.output
+    assert "×2" in flow.output
+    assert "(above)" in flow.output
+
+
+def test_cli_tour_falls_back_with_a_notice_when_the_llm_is_unavailable(
+    cli_state: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, repo_id = cli_state
+
+    def broken() -> Any:
+        raise ValueError("GROQ_API_KEY is not set")
+
+    monkeypatch.setattr(state, "llm_factory", broken)
+    result = CliRunner().invoke(cli.app, ["tour", "routing", "-r", repo_id])
+    assert result.exit_code == 0, result.output
+    assert "Here is the reading path without notes." in result.output
+    assert "1. handle_route" in result.output
+
+
+def test_cli_tour_reports_dropped_sentences(
+    cli_state: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, repo_id = cli_state
+    monkeypatch.setattr(state, "llm_factory", lambda: FakeLLM(_TOUR_WITH_DROPPED))
+    result = CliRunner().invoke(cli.app, ["tour", "routing", "-r", repo_id])
+    assert result.exit_code == 0, result.output
+    assert "left out because the code didn't support" in result.output
+
+
+def test_cli_tour_says_when_no_note_could_be_verified(
+    cli_state: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, repo_id = cli_state
+    monkeypatch.setattr(state, "llm_factory", lambda: FakeLLM(_TOUR_ALL_UNSUPPORTED))
+    result = CliRunner().invoke(cli.app, ["tour", "routing", "-r", repo_id])
+    assert result.exit_code == 0, result.output
+    assert "No note could be verified against the code." in result.output
+
+
+def test_cli_tour_shows_a_docstring_summary_without_notes(
+    cli_state: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, _ = cli_state
+    repo_id = _index_repo(
+        state,
+        tmp_path,
+        "documented",
+        {
+            "greet.py": (
+                "def greet(name):\n"
+                '    """Say hello to a person by name."""\n'
+                '    return f"hello {name}"\n'
+            )
+        },
+    )
+    result = CliRunner().invoke(
+        cli.app, ["tour", "greet a person by name", "-r", repo_id, "--no-llm"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Say hello to a person by name." in result.output
+
+
+def test_cli_tour_reports_no_code_and_bad_output(
+    cli_state: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, repo_id = cli_state
+    runner = CliRunner()
+    bad = runner.invoke(
+        cli.app, ["tour", "routing", "-r", repo_id, "-o", str(tmp_path / "tour.txt")]
+    )
+    assert bad.exit_code == 2
+    assert "Save tours as .tour" in bad.output
+
+    docs_id = _index_repo(state, tmp_path, "docs-only", {"README.md": "# Notes\n\nJust prose.\n"})
+    text = runner.invoke(cli.app, ["tour", "anything", "-r", docs_id])
+    assert text.exit_code == 1
+    assert "No code about that was found in this repository." in text.output
+
+    as_json = runner.invoke(cli.app, ["tour", "anything", "-r", docs_id, "--json"])
+    assert as_json.exit_code == 1
+    payload = json.loads(as_json.stdout)
+    assert payload["error"]["message"] == "No code about that was found in this repository."
+
+
+def test_cli_issue_checks_its_input(
+    cli_state: tuple[Any, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, repo_id = cli_state
+    runner = CliRunner()
+    bad = runner.invoke(
+        cli.app, ["issue", _ISSUE, "-r", repo_id, "-o", str(tmp_path / "where.txt")]
+    )
+    assert bad.exit_code == 2
+    assert "Save it as .md" in bad.output
+
+    empty = runner.invoke(cli.app, ["issue", "   ", "-r", repo_id])
+    assert empty.exit_code == 2
+    assert "The issue is empty." in empty.output
+
+    import glowfin.explore.issues as issues_module
+    from glowfin.explore.issues import IssueFetchError
+
+    def fail(_url: str) -> Any:
+        raise IssueFetchError("GitHub said: not found")
+
+    monkeypatch.setattr(issues_module, "fetch_issue", fail)
+    failed = runner.invoke(cli.app, ["issue", "https://github.com/o/demo/issues/7", "-r", repo_id])
+    assert failed.exit_code == 1
+    assert "GitHub said: not found" in failed.output
+
+    other_url = runner.invoke(cli.app, ["issue", "https://example.com/page", "-r", repo_id])
+    assert other_url.exit_code == 2
+    assert "Only GitHub issue and pull request links can be read" in other_url.output
+
+
+def test_cli_issue_says_when_nothing_matches(cli_state: tuple[Any, str], tmp_path: Path) -> None:
+    state, _ = cli_state
+    docs_id = _index_repo(state, tmp_path, "docs-only", {"README.md": "# Notes\n\nJust prose.\n"})
+    result = CliRunner().invoke(cli.app, ["issue", "The moon is made of cheese", "-r", docs_id])
+    assert result.exit_code == 0, result.output
+    assert "Nothing in docs-only matches this issue." in result.output
+
+
+def test_cli_issue_lists_tests_and_related_test_files(
+    cli_state: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, _ = cli_state
+    repo_id = _index_repo(
+        state,
+        tmp_path,
+        "tested",
+        {
+            "router.py": (
+                "def handle_route(path):\n"
+                "    return resolve(path)\n\n"
+                "def resolve(path):\n"
+                '    return path.strip("/")\n'
+            ),
+            "test_router.py": (
+                "from router import handle_route\n\n"
+                "def test_handle_route():\n"
+                '    assert handle_route("x") == "x"\n'
+            ),
+            "router_test.py": "def test_smoke():\n    assert True\n",
+        },
+    )
+    result = CliRunner().invoke(
+        cli.app, ["issue", "handle_route fails on an unknown path", "-r", repo_id]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Tests" in result.output
+    assert "test_handle_route" in result.output and "calls handle_route" in result.output
+    assert "router_test.py" in result.output and "tests the same file" in result.output
